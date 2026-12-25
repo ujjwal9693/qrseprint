@@ -95,9 +95,10 @@ export function autoDetectCardBounds(img, options = {}) {
     }
   }
 
-  // --- Step B: Compute Sobel Edge-Energy bounds first so we know active [minY..maxY] ---
+  // --- Step B: Connected-Component Grid Card Finder (ignores detached tables/watermarks!) ---
   const rowEnergy = new Float32Array(sampleH);
   const colEnergy = new Float32Array(sampleW);
+  const edgeMap = new Float32Array(sampleW * sampleH);
 
   for (let y = 1; y < sampleH - 1; y++) {
     for (let x = 1; x < sampleW - 1; x++) {
@@ -118,28 +119,102 @@ export function autoDetectCardBounds(img, options = {}) {
         gray[idx + sampleW + 1];
       const mag = Math.min(255, Math.abs(gx) + Math.abs(gy));
       const val = mag > 42 ? mag : 0;
+      edgeMap[idx] = val;
       rowEnergy[y] += val;
       colEnergy[x] += val;
     }
   }
 
-  let maxRow = 1;
-  let maxCol = 1;
-  for (let y = 0; y < sampleH; y++) if (rowEnergy[y] > maxRow) maxRow = rowEnergy[y];
-  for (let x = 0; x < sampleW; x++) if (colEnergy[x] > maxCol) maxCol = colEnergy[x];
+  // Build coarse 24x24 grid to isolate the main card cluster & ignore detached wood/watermarks
+  const gridCols = 24;
+  const gridRows = 24;
+  const cellW = sampleW / gridCols;
+  const cellH = sampleH / gridRows;
+  const gridDensity = new Float32Array(gridCols * gridRows);
+  let maxCell = 1;
 
-  const rowThresh = maxRow * 0.04;
-  const colThresh = maxCol * 0.04;
+  for (let gy = 0; gy < gridRows; gy++) {
+    const y0 = Math.floor(gy * cellH);
+    const y1 = Math.min(sampleH - 1, Math.floor((gy + 1) * cellH));
+    for (let gx = 0; gx < gridCols; gx++) {
+      const x0 = Math.floor(gx * cellW);
+      const x1 = Math.min(sampleW - 1, Math.floor((gx + 1) * cellW));
+      let sum = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          sum += edgeMap[y * sampleW + x];
+        }
+      }
+      const density = sum / Math.max(1, (y1 - y0) * (x1 - x0));
+      gridDensity[gy * gridCols + gx] = density;
+      if (density > maxCell) maxCell = density;
+    }
+  }
 
-  let minY = 0;
-  while (minY < sampleH - 1 && rowEnergy[minY] < rowThresh) minY++;
-  let maxY = sampleH - 1;
-  while (maxY > minY && rowEnergy[maxY] < rowThresh) maxY--;
+  // Find connected components of active cells (8-connected)
+  const cellThresh = maxCell * 0.14;
+  const visited = new Uint8Array(gridCols * gridRows);
+  const components = [];
 
-  let minX = 0;
-  while (minX < sampleW - 1 && colEnergy[minX] < colThresh) minX++;
-  let maxX = sampleW - 1;
-  while (maxX > minX && colEnergy[maxX] < colThresh) maxX--;
+  for (let gy = 0; gy < gridRows; gy++) {
+    for (let gx = 0; gx < gridCols; gx++) {
+      const startIdx = gy * gridCols + gx;
+      if (visited[startIdx] || gridDensity[startIdx] < cellThresh) continue;
+
+      const queue = [[gx, gy]];
+      visited[startIdx] = 1;
+      let minGX = gx, maxGX = gx, minGY = gy, maxGY = gy, count = 0, score = 0;
+
+      while (queue.length > 0) {
+        const [cx, cy] = queue.shift();
+        count++;
+        score += gridDensity[cy * gridCols + cx];
+        // Slight center-preference so central card beats edge watermarks/tables
+        const distCenter = Math.hypot((cx + 0.5) / gridCols - 0.5, (cy + 0.5) / gridRows - 0.5);
+        if (distCenter < 0.35) score += maxCell * 0.4;
+
+        if (cx < minGX) minGX = cx;
+        if (cx > maxGX) maxGX = cx;
+        if (cy < minGY) minGY = cy;
+        if (cy > maxGY) maxGY = cy;
+
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = cx + dx, ny = cy + dy;
+            if (nx >= 0 && nx < gridCols && ny >= 0 && ny < gridRows) {
+              const nIdx = ny * gridCols + nx;
+              if (!visited[nIdx] && gridDensity[nIdx] >= cellThresh) {
+                visited[nIdx] = 1;
+                queue.push([nx, ny]);
+              }
+            }
+          }
+        }
+      }
+
+      if (count >= 4) {
+        components.push({ minGX, maxGX, minGY, maxGY, count, score });
+      }
+    }
+  }
+
+  let minY = 0, maxY = sampleH - 1, minX = 0, maxX = sampleW - 1;
+  if (components.length > 0) {
+    // Pick highest-scoring component (the main ID card)
+    const best = components.reduce((a, b) => (b.score > a.score ? b : a), components[0]);
+    minX = Math.max(0, Math.floor(best.minGX * cellW));
+    maxX = Math.min(sampleW - 1, Math.ceil((best.maxGX + 1) * cellW));
+    minY = Math.max(0, Math.floor(best.minGY * cellH));
+    maxY = Math.min(sampleH - 1, Math.ceil((best.maxGY + 1) * cellH));
+  } else {
+    let maxRow = 1, maxCol = 1;
+    for (let y = 0; y < sampleH; y++) if (rowEnergy[y] > maxRow) maxRow = rowEnergy[y];
+    for (let x = 0; x < sampleW; x++) if (colEnergy[x] > maxCol) maxCol = colEnergy[x];
+    while (minY < sampleH - 1 && rowEnergy[minY] < maxRow * 0.04) minY++;
+    while (maxY > minY && rowEnergy[maxY] < maxRow * 0.04) maxY--;
+    while (minX < sampleW - 1 && colEnergy[minX] < maxCol * 0.04) minX++;
+    while (maxX > minX && colEnergy[maxX] < maxCol * 0.04) maxX--;
+  }
 
   // --- Step C: Anti-alias-proof solid vertical border detector over [minY..maxY] ---
   // Checks 3px neighborhood min gray < 168 so thin 1px borders aren't lost to downscale blur
@@ -408,11 +483,106 @@ function applyPixelEnhancements(ctx, width, height, { enhanceScan, bwMode, brigh
 }
 
 /**
- * Renders a cropped/rotated/enhanced card onto a temporary canvas
+ * Solves 3x3 homography mapping dst (u,v) -> src (x,y) using Gaussian elimination.
+ */
+function computeHomography(dstPts, srcPts) {
+  const A = [];
+  const b = [];
+  for (let i = 0; i < 4; i++) {
+    const u = dstPts[i].x, v = dstPts[i].y;
+    const x = srcPts[i].x, y = srcPts[i].y;
+    A.push([u, v, 1, 0, 0, 0, -x * u, -x * v]);
+    b.push(x);
+    A.push([0, 0, 0, u, v, 1, -y * u, -y * v]);
+    b.push(y);
+  }
+  const n = 8;
+  for (let i = 0; i < n; i++) {
+    let maxRow = i;
+    for (let k = i + 1; k < n; k++) {
+      if (Math.abs(A[k][i]) > Math.abs(A[maxRow][i])) maxRow = k;
+    }
+    [A[i], A[maxRow]] = [A[maxRow], A[i]];
+    [b[i], b[maxRow]] = [b[maxRow], b[i]];
+    const pivot = A[i][i] || 1e-10;
+    for (let j = i; j < n; j++) A[i][j] /= pivot;
+    b[i] /= pivot;
+    for (let k = 0; k < n; k++) {
+      if (k === i) continue;
+      const factor = A[k][i];
+      for (let j = i; j < n; j++) A[k][j] -= factor * A[i][j];
+      b[k] -= factor * b[i];
+    }
+  }
+  return [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], 1];
+}
+
+/**
+ * Warps a 4-corner perspective quad [TL, TR, BR, BL] into a flat targetW x targetH canvas.
+ */
+function drawPerspectiveQuad(ctx, img, quad, targetW, targetH) {
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = img.width;
+  srcCanvas.height = img.height;
+  const srcCtx = srcCanvas.getContext('2d');
+  srcCtx.drawImage(img, 0, 0);
+  const srcData = srcCtx.getImageData(0, 0, img.width, img.height).data;
+
+  const dstImg = ctx.createImageData(targetW, targetH);
+  const dstData = dstImg.data;
+
+  const dstPts = [
+    { x: 0, y: 0 },
+    { x: targetW, y: 0 },
+    { x: targetW, y: targetH },
+    { x: 0, y: targetH },
+  ];
+  const H = computeHomography(dstPts, quad);
+  const sw = img.width;
+  const sh = img.height;
+
+  for (let v = 0; v < targetH; v++) {
+    for (let u = 0; u < targetW; u++) {
+      const denom = H[6] * u + H[7] * v + H[8];
+      const sx = (H[0] * u + H[1] * v + H[2]) / denom;
+      const sy = (H[3] * u + H[4] * v + H[5]) / denom;
+
+      const x0 = Math.floor(sx);
+      const y0 = Math.floor(sy);
+      const dstIdx = (v * targetW + u) * 4;
+
+      if (x0 >= 0 && x0 < sw - 1 && y0 >= 0 && y0 < sh - 1) {
+        const fx = sx - x0;
+        const fy = sy - y0;
+        const i00 = (y0 * sw + x0) * 4;
+        const i10 = i00 + 4;
+        const i01 = i00 + sw * 4;
+        const i11 = i01 + 4;
+
+        for (let ch = 0; ch < 3; ch++) {
+          const top = srcData[i00 + ch] * (1 - fx) + srcData[i10 + ch] * fx;
+          const bot = srcData[i01 + ch] * (1 - fx) + srcData[i11 + ch] * fx;
+          dstData[dstIdx + ch] = Math.round(top * (1 - fy) + bot * fy);
+        }
+        dstData[dstIdx + 3] = 255;
+      } else {
+        dstData[dstIdx] = 255;
+        dstData[dstIdx + 1] = 255;
+        dstData[dstIdx + 2] = 255;
+        dstData[dstIdx + 3] = 255;
+      }
+    }
+  }
+  ctx.putImageData(dstImg, 0, 0);
+}
+
+/**
+ * Renders a cropped/rotated/perspective-warped/enhanced card onto a temporary canvas
  */
 function renderProcessedCard(img, options = {}) {
   const {
     crop = { x: 0, y: 0, w: img.width, h: img.height },
+    quad = null,
     rotate = 0,
     flipH = false,
     brightness = 100,
@@ -420,10 +590,6 @@ function renderProcessedCard(img, options = {}) {
     enhanceScan = true,
     bwMode = false,
   } = options;
-
-  const isRotated90 = rotate % 180 !== 0;
-  const targetW = isRotated90 ? CARD_HEIGHT_PX : CARD_WIDTH_PX;
-  const targetH = isRotated90 ? CARD_WIDTH_PX : CARD_HEIGHT_PX;
 
   const c = document.createElement('canvas');
   c.width = CARD_WIDTH_PX;
@@ -433,23 +599,45 @@ function renderProcessedCard(img, options = {}) {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, c.width, c.height);
 
-  ctx.save();
-  ctx.translate(c.width / 2, c.height / 2);
-  ctx.rotate((rotate * Math.PI) / 180);
-  if (flipH) ctx.scale(-1, 1);
+  if (Array.isArray(quad) && quad.length === 4) {
+    // Perspective warp first into temporary flat canvas, then apply rotation/flip if needed
+    const flat = document.createElement('canvas');
+    flat.width = CARD_WIDTH_PX;
+    flat.height = CARD_HEIGHT_PX;
+    drawPerspectiveQuad(flat.getContext('2d'), img, quad, CARD_WIDTH_PX, CARD_HEIGHT_PX);
 
-  ctx.drawImage(
-    img,
-    crop.x,
-    crop.y,
-    crop.w,
-    crop.h,
-    -targetW / 2,
-    -targetH / 2,
-    targetW,
-    targetH
-  );
-  ctx.restore();
+    ctx.save();
+    ctx.translate(c.width / 2, c.height / 2);
+    ctx.rotate((rotate * Math.PI) / 180);
+    if (flipH) ctx.scale(-1, 1);
+    const isRotated90 = rotate % 180 !== 0;
+    const tw = isRotated90 ? CARD_HEIGHT_PX : CARD_WIDTH_PX;
+    const th = isRotated90 ? CARD_WIDTH_PX : CARD_HEIGHT_PX;
+    ctx.drawImage(flat, -tw / 2, -th / 2, tw, th);
+    ctx.restore();
+  } else {
+    const isRotated90 = rotate % 180 !== 0;
+    const targetW = isRotated90 ? CARD_HEIGHT_PX : CARD_WIDTH_PX;
+    const targetH = isRotated90 ? CARD_WIDTH_PX : CARD_HEIGHT_PX;
+
+    ctx.save();
+    ctx.translate(c.width / 2, c.height / 2);
+    ctx.rotate((rotate * Math.PI) / 180);
+    if (flipH) ctx.scale(-1, 1);
+
+    ctx.drawImage(
+      img,
+      crop.x,
+      crop.y,
+      crop.w,
+      crop.h,
+      -targetW / 2,
+      -targetH / 2,
+      targetW,
+      targetH
+    );
+    ctx.restore();
+  }
 
   applyPixelEnhancements(ctx, c.width, c.height, {
     enhanceScan,

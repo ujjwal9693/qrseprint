@@ -1,18 +1,50 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { Sparkles, Check, X } from 'lucide-react';
+import { Sparkles, Check, X, Move, Square } from 'lucide-react';
 
 /**
- * Interactive drag-to-select & corner-resize custom crop modal.
- * Supports both mouse and mobile touch via Pointer Events.
+ * Interactive Crop Modal with 2 modes:
+ * 1. Perspective (4-Corner): Drag 4 independent corners [TL, TR, BR, BL] onto a tilted card -> flat A4 warp!
+ * 2. Rectangle Box: Drag/resize standard rectangular box.
  */
 export default function InteractiveCropModal({
   img,
   initialCrop,
+  initialQuad = null,
   onApply,
   onResetAi,
   onClose,
 }) {
   const containerRef = useRef(null);
+  const [mode, setMode] = useState(initialQuad ? 'perspective' : 'perspective');
+
+  const cropToQuad = (c) => {
+    if (!img || !c) {
+      return [
+        { x: 0.1, y: 0.1 },
+        { x: 0.9, y: 0.1 },
+        { x: 0.9, y: 0.9 },
+        { x: 0.1, y: 0.9 },
+      ];
+    }
+    const x1 = c.x / img.width;
+    const y1 = c.y / img.height;
+    const x2 = (c.x + c.w) / img.width;
+    const y2 = (c.y + c.h) / img.height;
+    return [
+      { x: x1, y: y1 },
+      { x: x2, y: y1 },
+      { x: x2, y: y2 },
+      { x: x1, y: y2 },
+    ];
+  };
+
+  const [quad, setQuad] = useState(() => {
+    if (Array.isArray(initialQuad) && initialQuad.length === 4 && img) {
+      return initialQuad.map((p) => ({ x: p.x / img.width, y: p.y / img.height }));
+    }
+    return cropToQuad(initialCrop);
+  });
+
   const [box, setBox] = useState(() => {
     if (!img || !initialCrop) return { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
     return {
@@ -22,10 +54,9 @@ export default function InteractiveCropModal({
       h: initialCrop.h / img.height,
     };
   });
-  const [dragMode, setDragMode] = useState(null); // 'move' | 'tl' | 'tr' | 'bl' | 'br' | 'draw'
-  const [startPt, setStartPt] = useState({ x: 0, y: 0, box: null });
 
-  const imgSrcRef = useRef('');
+  const [dragMode, setDragMode] = useState(null); // 'q0'..'q3' | 'move' | 'tl' | 'tr' | 'bl' | 'br' | 'draw'
+  const [startPt, setStartPt] = useState({ x: 0, y: 0, box: null });
   const [imgSrc, setImgSrc] = useState('');
 
   useEffect(() => {
@@ -36,9 +67,7 @@ export default function InteractiveCropModal({
     c.width = Math.round(img.width * scale);
     c.height = Math.round(img.height * scale);
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    const url = c.toDataURL('image/jpeg', 0.9);
-    imgSrcRef.current = url;
-    setImgSrc(url);
+    setImgSrc(c.toDataURL('image/jpeg', 0.9));
   }, [img]);
 
   const getRelPoint = (e) => {
@@ -49,13 +78,13 @@ export default function InteractiveCropModal({
     };
   };
 
-  const handlePointerDown = (e, mode) => {
+  const handlePointerDown = (e, dMode) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = getRelPoint(e);
-    setDragMode(mode);
+    setDragMode(dMode);
     setStartPt({ x: pt.x, y: pt.y, box: { ...box } });
-    if (mode === 'draw') {
+    if (dMode === 'draw' && mode === 'rect') {
       setBox({ x: pt.x, y: pt.y, w: 0.02, h: 0.02 });
     }
   };
@@ -63,12 +92,19 @@ export default function InteractiveCropModal({
   const handlePointerMove = (e) => {
     if (!dragMode) return;
     const pt = getRelPoint(e);
+
+    if (dragMode.startsWith('q')) {
+      const idx = parseInt(dragMode.slice(1), 10);
+      setQuad((prev) => prev.map((p, i) => (i === idx ? { x: pt.x, y: pt.y } : p)));
+      return;
+    }
+
     const dx = pt.x - startPt.x;
     const dy = pt.y - startPt.y;
     const b = startPt.box;
     const minSize = 0.08;
 
-    if (dragMode === 'draw') {
+    if (dragMode === 'draw' && mode === 'rect') {
       const nx = Math.min(startPt.x, pt.x);
       const ny = Math.min(startPt.y, pt.y);
       const nw = Math.max(minSize, Math.abs(dx));
@@ -104,38 +140,82 @@ export default function InteractiveCropModal({
     }
   };
 
-  const handlePointerUp = () => {
-    setDragMode(null);
-  };
+  const handlePointerUp = () => setDragMode(null);
 
   const handleSave = () => {
-    onApply({
-      x: Math.round(box.x * img.width),
-      y: Math.round(box.y * img.height),
-      w: Math.max(20, Math.round(box.w * img.width)),
-      h: Math.max(20, Math.round(box.h * img.height)),
-      detected: false,
-    });
+    if (mode === 'perspective') {
+      const absQuad = quad.map((p) => ({
+        x: Math.round(p.x * img.width),
+        y: Math.round(p.y * img.height),
+      }));
+      const xs = absQuad.map((p) => p.x);
+      const ys = absQuad.map((p) => p.y);
+      const minX = Math.min(...xs);
+      const minY = Math.min(...ys);
+      onApply({
+        x: minX,
+        y: minY,
+        w: Math.max(20, Math.max(...xs) - minX),
+        h: Math.max(20, Math.max(...ys) - minY),
+        quad: absQuad,
+        detected: false,
+      });
+    } else {
+      onApply({
+        x: Math.round(box.x * img.width),
+        y: Math.round(box.y * img.height),
+        w: Math.max(20, Math.round(box.w * img.width)),
+        h: Math.max(20, Math.round(box.h * img.height)),
+        quad: null,
+        detected: false,
+      });
+    }
   };
+
+  const cornerLabels = ['TL', 'TR', 'BR', 'BL'];
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-6">
       <div className="bg-white text-slate-900 rounded-3xl max-w-2xl w-full p-4 sm:p-6 space-y-4 shadow-2xl">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="font-extrabold text-base sm:text-lg">Select Custom Crop Area</h3>
+            <h3 className="font-extrabold text-base sm:text-lg">Custom Crop & Perspective Fix</h3>
             <p className="text-xs text-slate-500">
-              Drag corners to resize, drag inside to move, or draw a new box.
+              {mode === 'perspective'
+                ? 'Drag the 4 corner dots (TL, TR, BR, BL) onto the exact 4 corners of your tilted card.'
+                : 'Drag corners to resize or draw a rectangle.'}
             </p>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100">
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setMode('perspective')}
+                className={`px-2.5 py-1 rounded-lg inline-flex items-center gap-1 ${
+                  mode === 'perspective' ? 'bg-indigo-600 text-white' : 'text-slate-600'
+                }`}
+              >
+                <Move className="w-3.5 h-3.5" /> 4-Corner Perspective
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('rect')}
+                className={`px-2.5 py-1 rounded-lg inline-flex items-center gap-1 ${
+                  mode === 'rect' ? 'bg-indigo-600 text-white' : 'text-slate-600'
+                }`}
+              >
+                <Square className="w-3.5 h-3.5" /> Rectangle
+              </button>
+            </div>
+            <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         <div
           ref={containerRef}
-          onPointerDown={(e) => handlePointerDown(e, 'draw')}
+          onPointerDown={(e) => mode === 'rect' && handlePointerDown(e, 'draw')}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           className="relative w-full max-h-[60vh] bg-slate-900 rounded-2xl overflow-hidden select-none touch-none flex items-center justify-center"
@@ -149,36 +229,53 @@ export default function InteractiveCropModal({
             />
           )}
 
-          {/* Selected Crop Rectangle */}
-          <div
-            onPointerDown={(e) => handlePointerDown(e, 'move')}
-            style={{
-              left: `${box.x * 100}%`,
-              top: `${box.y * 100}%`,
-              width: `${box.w * 100}%`,
-              height: `${box.h * 100}%`,
-              boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.55)',
-            }}
-            className="absolute border-2 border-cyan-400 cursor-move"
-          >
-            {/* 4 Corner Handles */}
+          {mode === 'perspective' ? (
+            <>
+              <svg
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                className="absolute inset-0 w-full h-full pointer-events-none"
+              >
+                <polygon
+                  points={quad.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
+                  fill="rgba(6, 182, 212, 0.14)"
+                  stroke="#22d3ee"
+                  strokeWidth="0.6"
+                />
+              </svg>
+              {quad.map((pt, idx) => (
+                <div
+                  key={idx}
+                  onPointerDown={(e) => handlePointerDown(e, `q${idx}`)}
+                  style={{
+                    left: `${pt.x * 100}%`,
+                    top: `${pt.y * 100}%`,
+                    transform: 'translate(-50%, -50%)',
+                  }}
+                  className="absolute w-7 h-7 rounded-full bg-cyan-400/90 border-2 border-white shadow-lg flex items-center justify-center text-[9px] font-extrabold text-slate-900 cursor-grab active:cursor-grabbing"
+                >
+                  {cornerLabels[idx]}
+                </div>
+              ))}
+            </>
+          ) : (
             <div
-              onPointerDown={(e) => handlePointerDown(e, 'tl')}
-              className="absolute -top-2 -left-2 w-4 h-4 bg-white border-2 border-indigo-600 rounded-full cursor-nwse-resize"
-            />
-            <div
-              onPointerDown={(e) => handlePointerDown(e, 'tr')}
-              className="absolute -top-2 -right-2 w-4 h-4 bg-white border-2 border-indigo-600 rounded-full cursor-nesw-resize"
-            />
-            <div
-              onPointerDown={(e) => handlePointerDown(e, 'bl')}
-              className="absolute -bottom-2 -left-2 w-4 h-4 bg-white border-2 border-indigo-600 rounded-full cursor-nesw-resize"
-            />
-            <div
-              onPointerDown={(e) => handlePointerDown(e, 'br')}
-              className="absolute -bottom-2 -right-2 w-4 h-4 bg-white border-2 border-indigo-600 rounded-full cursor-nwse-resize"
-            />
-          </div>
+              onPointerDown={(e) => handlePointerDown(e, 'move')}
+              style={{
+                left: `${box.x * 100}%`,
+                top: `${box.y * 100}%`,
+                width: `${box.w * 100}%`,
+                height: `${box.h * 100}%`,
+                boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.55)',
+              }}
+              className="absolute border-2 border-cyan-400 cursor-move"
+            >
+              <div onPointerDown={(e) => handlePointerDown(e, 'tl')} className="absolute -top-2 -left-2 w-4 h-4 bg-white border-2 border-indigo-600 rounded-full cursor-nwse-resize" />
+              <div onPointerDown={(e) => handlePointerDown(e, 'tr')} className="absolute -top-2 -right-2 w-4 h-4 bg-white border-2 border-indigo-600 rounded-full cursor-nesw-resize" />
+              <div onPointerDown={(e) => handlePointerDown(e, 'bl')} className="absolute -bottom-2 -left-2 w-4 h-4 bg-white border-2 border-indigo-600 rounded-full cursor-nesw-resize" />
+              <div onPointerDown={(e) => handlePointerDown(e, 'br')} className="absolute -bottom-2 -right-2 w-4 h-4 bg-white border-2 border-indigo-600 rounded-full cursor-nwse-resize" />
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -187,6 +284,7 @@ export default function InteractiveCropModal({
             onClick={() => {
               const ai = onResetAi();
               if (ai && img) {
+                setQuad(cropToQuad(ai));
                 setBox({
                   x: ai.x / img.width,
                   y: ai.y / img.height,
@@ -213,7 +311,7 @@ export default function InteractiveCropModal({
               onClick={handleSave}
               className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
             >
-              <Check className="w-4 h-4" /> Apply Custom Crop
+              <Check className="w-4 h-4" /> Apply Crop
             </button>
           </div>
         </div>

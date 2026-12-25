@@ -169,6 +169,7 @@ export default function CustomerPrintPage() {
       frontOpts: {
         ...frontOpts,
         crop: applyTrimToCrop(frontImgObj, frontOpts.crop, frontOpts.trim || { t: 0, b: 0, l: 0, r: 0 }),
+        quad: frontOpts.quad || null,
         brightness,
         contrast,
         flipH,
@@ -176,6 +177,7 @@ export default function CustomerPrintPage() {
       backOpts: {
         ...backOpts,
         crop: applyTrimToCrop(backImgObj, backOpts.crop, backOpts.trim || { t: 0, b: 0, l: 0, r: 0 }),
+        quad: backOpts.quad || null,
         brightness,
         contrast,
         flipH,
@@ -248,6 +250,7 @@ export default function CustomerPrintPage() {
 
       const optsObj = {
         crop: bounds,
+        quad: null,
         rotate: aiRotate,
         detected: bounds.detected,
         trim: { t: 0, b: 0, l: 0, r: 0 },
@@ -770,7 +773,7 @@ export default function CustomerPrintPage() {
                               onClick={() => setCropModalSide('front')}
                               className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-indigo-600 text-white font-semibold"
                             >
-                              <Crop className="w-3 h-3" /> Custom Area
+                              <Crop className="w-3 h-3" /> Perspective / Crop
                             </button>
                             <button
                               type="button"
@@ -820,7 +823,7 @@ export default function CustomerPrintPage() {
                                 onClick={() => setCropModalSide('back')}
                                 className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-indigo-600 text-white font-semibold"
                               >
-                                <Crop className="w-3 h-3" /> Custom Area
+                                <Crop className="w-3 h-3" /> Perspective / Crop
                               </button>
                               <button
                                 type="button"
@@ -1276,6 +1279,7 @@ export default function CustomerPrintPage() {
         <InteractiveCropModal
           img={cropModalSide === 'front' ? frontImgObj : backImgObj}
           initialCrop={(cropModalSide === 'front' ? frontOpts : backOpts).crop}
+          initialQuad={(cropModalSide === 'front' ? frontOpts : backOpts).quad}
           onResetAi={() => {
             const imgRef = cropModalSide === 'front' ? frontImgObj : backImgObj;
             return autoDetectCardBounds(imgRef, { side: cropModalSide, cardPreset });
@@ -1285,6 +1289,7 @@ export default function CustomerPrintPage() {
             setter((o) => ({
               ...o,
               crop: newCrop,
+              quad: newCrop.quad || null,
               trim: { t: 0, b: 0, l: 0, r: 0 },
             }));
             setCropModalSide(null);
