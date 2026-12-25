@@ -1,0 +1,565 @@
+// Smart AI Document / ID Card Auto-Crop (Sobel Edge-Energy Projection)
+// + Pixel-Level Histogram Auto-Levels, Auto-Gamma, Brightness/Contrast Mixing & Unsharp Mask
+// A4 dimensions: 210mm x 297mm | Standard ID Card (Aadhaar / CR80): 85.6mm x 53.98mm
+
+export const A4_WIDTH_PX = 1240; // 150 DPI A4 width
+export const A4_HEIGHT_PX = 1754; // 150 DPI A4 height
+
+export const CARD_WIDTH_PX = Math.round((85.6 / 210) * A4_WIDTH_PX); // ~505px
+export const CARD_HEIGHT_PX = Math.round((53.98 / 297) * A4_HEIGHT_PX); // ~319px
+
+export const PASSPORT_W_PX = Math.round((35 / 210) * A4_WIDTH_PX); // ~207px
+export const PASSPORT_H_PX = Math.round((45 / 297) * A4_HEIGHT_PX); // ~266px
+
+export function loadImageFromFile(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = (err) => {
+      URL.revokeObjectURL(url);
+      reject(err);
+    };
+    img.src = url;
+  });
+}
+
+/**
+ * Smart Document / ID Card Detector:
+ * 1. Detects solid rectangular card borders (like e-Aadhaar / PAN / Voter ID frames)
+ *    and removes outer dashed scissor lines or leftover slivers from adjacent cards.
+ * 2. If a wide dual-card image (Front + Back side-by-side) is uploaded, picks the
+ *    requested side ('front' = left card, 'back' = right card).
+ * 3. Falls back to Sobel Edge-Energy Projection for borderless/camera photos.
+ */
+export function autoDetectCardBounds(img, options = {}) {
+  const { side = 'front', cardPreset = 'aadhaar' } = options;
+  const sampleW = 360;
+  const scale = sampleW / img.width;
+  const sampleH = Math.max(1, Math.round(img.height * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = sampleW;
+  canvas.height = sampleH;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, sampleW, sampleH);
+
+  const { data } = ctx.getImageData(0, 0, sampleW, sampleH);
+  const gray = new Float32Array(sampleW * sampleH);
+
+  for (let i = 0; i < sampleW * sampleH; i++) {
+    const idx = i * 4;
+    gray[i] = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+  }
+
+  // --- Reference-Trained PAN Card Sky-Blue Region Matcher ---
+  if (cardPreset === 'pan') {
+    const rowBlue = new Float32Array(sampleH);
+    const colBlue = new Float32Array(sampleW);
+    let blueCount = 0;
+    for (let y = 0; y < sampleH; y++) {
+      for (let x = 0; x < sampleW; x++) {
+        const idx = (y * sampleW + x) * 4;
+        const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+        // PAN card cyan/sky-blue signature
+        if (b > r + 14 && g > r + 6 && b > 105) {
+          rowBlue[y]++;
+          colBlue[x]++;
+          blueCount++;
+        }
+      }
+    }
+    if (blueCount > sampleW * sampleH * 0.08) {
+      let maxRB = 1, maxCB = 1;
+      for (let y = 0; y < sampleH; y++) if (rowBlue[y] > maxRB) maxRB = rowBlue[y];
+      for (let x = 0; x < sampleW; x++) if (colBlue[x] > maxCB) maxCB = colBlue[x];
+      let bMinY = 0, bMaxY = sampleH - 1, bMinX = 0, bMaxX = sampleW - 1;
+      while (bMinY < sampleH - 1 && rowBlue[bMinY] < maxRB * 0.22) bMinY++;
+      while (bMaxY > bMinY && rowBlue[bMaxY] < maxRB * 0.22) bMaxY--;
+      while (bMinX < sampleW - 1 && colBlue[bMinX] < maxCB * 0.22) bMinX++;
+      while (bMaxX > bMinX && colBlue[bMaxX] < maxCB * 0.22) bMaxX--;
+
+      const bw = bMaxX - bMinX;
+      const bh = bMaxY - bMinY;
+      if (bw > sampleW * 0.25 && bh > sampleH * 0.18) {
+        const rx = Math.max(0, Math.round((bMinX / sampleW) * img.width));
+        const ry = Math.max(0, Math.round((bMinY / sampleH) * img.height));
+        const rw = Math.min(img.width - rx, Math.round((bw / sampleW) * img.width));
+        const rh = Math.min(img.height - ry, Math.round((bh / sampleH) * img.height));
+        const autoRotate = rh > rw * 1.15 ? 90 : 0;
+        return { x: rx, y: ry, w: rw, h: rh, detected: true, autoRotate };
+      }
+    }
+  }
+
+  // --- Step B: Compute Sobel Edge-Energy bounds first so we know active [minY..maxY] ---
+  const rowEnergy = new Float32Array(sampleH);
+  const colEnergy = new Float32Array(sampleW);
+
+  for (let y = 1; y < sampleH - 1; y++) {
+    for (let x = 1; x < sampleW - 1; x++) {
+      const idx = y * sampleW + x;
+      const gx =
+        -gray[idx - sampleW - 1] +
+        gray[idx - sampleW + 1] -
+        2 * gray[idx - 1] +
+        2 * gray[idx + 1] -
+        gray[idx + sampleW - 1] +
+        gray[idx + sampleW + 1];
+      const gy =
+        -gray[idx - sampleW - 1] -
+        2 * gray[idx - sampleW] -
+        gray[idx - sampleW + 1] +
+        gray[idx + sampleW - 1] +
+        2 * gray[idx + sampleW] +
+        gray[idx + sampleW + 1];
+      const mag = Math.min(255, Math.abs(gx) + Math.abs(gy));
+      const val = mag > 42 ? mag : 0;
+      rowEnergy[y] += val;
+      colEnergy[x] += val;
+    }
+  }
+
+  let maxRow = 1;
+  let maxCol = 1;
+  for (let y = 0; y < sampleH; y++) if (rowEnergy[y] > maxRow) maxRow = rowEnergy[y];
+  for (let x = 0; x < sampleW; x++) if (colEnergy[x] > maxCol) maxCol = colEnergy[x];
+
+  const rowThresh = maxRow * 0.04;
+  const colThresh = maxCol * 0.04;
+
+  let minY = 0;
+  while (minY < sampleH - 1 && rowEnergy[minY] < rowThresh) minY++;
+  let maxY = sampleH - 1;
+  while (maxY > minY && rowEnergy[maxY] < rowThresh) maxY--;
+
+  let minX = 0;
+  while (minX < sampleW - 1 && colEnergy[minX] < colThresh) minX++;
+  let maxX = sampleW - 1;
+  while (maxX > minX && colEnergy[maxX] < colThresh) maxX--;
+
+  // --- Step C: Anti-alias-proof solid vertical border detector over [minY..maxY] ---
+  // Checks 3px neighborhood min gray < 168 so thin 1px borders aren't lost to downscale blur
+  const activeH = Math.max(1, maxY - minY + 1);
+  const colLineRatio = new Float32Array(sampleW);
+  for (let x = 1; x < sampleW - 1; x++) {
+    let darkRows = 0;
+    for (let y = minY; y <= maxY; y++) {
+      const rowOff = y * sampleW;
+      const m = Math.min(gray[rowOff + x - 1], gray[rowOff + x], gray[rowOff + x + 1]);
+      if (m < 175) darkRows++;
+    }
+    colLineRatio[x] = darkRows / activeH;
+  }
+
+  const vLines = [];
+  for (let x = 1; x < sampleW - 1; x++) {
+    // Only true continuous solid vertical borders (>78% dark rows), never QR codes (~45-55%)!
+    if (colLineRatio[x] > 0.78) {
+      if (vLines.length === 0 || x - vLines[vLines.length - 1].end > 4) {
+        vLines.push({ start: x, end: x, peak: colLineRatio[x], center: x });
+      } else {
+        const last = vLines[vLines.length - 1];
+        last.end = x;
+        if (colLineRatio[x] > last.peak) {
+          last.peak = colLineRatio[x];
+          last.center = x;
+        }
+      }
+    }
+  }
+  // Filter out wide textured blocks (only keep thin border lines <= 6px wide)
+  const thinVLines = vLines.filter((l) => l.end - l.start <= 6);
+
+  // Local Aadhaar Tricolor Orientation Detector (works 100% offline/without Gemini)
+  const detectAadhaarOrientation = (bx1, by1, bx2, by2) => {
+    if (cardPreset !== 'aadhaar') return 0;
+    const bw = bx2 - bx1;
+    const bh = by2 - by1;
+    if (bh > bw * 1.15) return 90; // Portrait Aadhaar -> rotate 90deg to landscape
+    // Check saffron/green tricolor density in top 32% vs bottom 32%
+    let topColor = 0, botColor = 0;
+    const topEnd = by1 + Math.round(bh * 0.32);
+    const botStart = by1 + Math.round(bh * 0.68);
+    for (let y = by1; y < by2; y++) {
+      for (let x = bx1; x < bx2; x++) {
+        const idx = (y * sampleW + x) * 4;
+        const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+        const isSaffron = r > 175 && g > 95 && g < 185 && b < 135;
+        const isGreen = g > r + 15 && g > b + 15 && g > 110;
+        if (isSaffron || isGreen) {
+          if (y <= topEnd) topColor++;
+          else if (y >= botStart) botColor++;
+        }
+      }
+    }
+    if (botColor > topColor * 1.6 && botColor > 25) return 180; // Upside down
+    return 0;
+  };
+
+  if (thinVLines.length >= 2) {
+    const spans = [];
+    for (let i = 0; i < thinVLines.length - 1; i++) {
+      const left = thinVLines[i].center;
+      const right = thinVLines[i + 1].center;
+      const spanW = right - left;
+      if (spanW >= sampleW * 0.30) {
+        spans.push({ x1: left, x2: right, w: spanW });
+      }
+    }
+
+    if (spans.length >= 1) {
+      let chosen = spans[0];
+      if (spans.length >= 2) {
+        chosen = side === 'back' ? spans[spans.length - 1] : spans[0];
+      } else {
+        chosen = spans.reduce((best, s) => (s.w > best.w ? s : best), spans[0]);
+      }
+
+      const rx = Math.max(0, Math.round((chosen.x1 / sampleW) * img.width));
+      const ry = Math.max(0, Math.round((minY / sampleH) * img.height));
+      const rw = Math.min(img.width - rx, Math.round(((chosen.x2 - chosen.x1) / sampleW) * img.width));
+      const rh = Math.min(img.height - ry, Math.round(((maxY - minY) / sampleH) * img.height));
+
+      if (rw > img.width * 0.25 && rh > img.height * 0.35) {
+        return {
+          x: rx,
+          y: ry,
+          w: rw,
+          h: rh,
+          detected: true,
+          autoRotate: detectAadhaarOrientation(chosen.x1, minY, chosen.x2, maxY),
+        };
+      }
+    }
+  }
+
+  // Handle single solid vertical border (or rightmost solid border before main card)
+  if (thinVLines.length >= 1) {
+    // Pick the solid vertical line that separates a small sliver (<40%) from the main card
+    const leftSplitter = thinVLines.find((l) => l.center > sampleW * 0.04 && l.center < sampleW * 0.42);
+    const rightSplitter = thinVLines.find((l) => l.center > sampleW * 0.58 && l.center < sampleW * 0.96);
+
+    let x1 = minX;
+    let x2 = maxX;
+    if (leftSplitter && (!rightSplitter || side === 'back')) {
+      x1 = leftSplitter.center;
+    } else if (rightSplitter) {
+      x2 = rightSplitter.center;
+    }
+
+    if (x2 - x1 > sampleW * 0.42) {
+      const rx = Math.max(0, Math.round((x1 / sampleW) * img.width));
+      const ry = Math.max(0, Math.round((minY / sampleH) * img.height));
+      const rw = Math.min(img.width - rx, Math.round(((x2 - x1) / sampleW) * img.width));
+      const rh = Math.min(img.height - ry, Math.round(((maxY - minY) / sampleH) * img.height));
+      return {
+        x: rx,
+        y: ry,
+        w: rw,
+        h: rh,
+        detected: true,
+        autoRotate: detectAadhaarOrientation(x1, minY, x2, maxY),
+      };
+    }
+  }
+
+  const boxW = maxX - minX;
+  const boxH = maxY - minY;
+
+  if (boxW < sampleW * 0.22 || boxH < sampleH * 0.18) {
+    return {
+      x: Math.round(img.width * 0.05),
+      y: Math.round(img.height * 0.05),
+      w: Math.round(img.width * 0.9),
+      h: Math.round(img.height * 0.9),
+      detected: false,
+      autoRotate: img.height > img.width * 1.15 && cardPreset !== 'custom' ? 90 : 0,
+    };
+  }
+
+  const padX = Math.round(boxW * 0.015);
+  const padY = Math.round(boxH * 0.015);
+
+  const rx = Math.max(0, Math.round(((minX - padX) / sampleW) * img.width));
+  const ry = Math.max(0, Math.round(((minY - padY) / sampleH) * img.height));
+  const rw = Math.min(img.width - rx, Math.round(((boxW + padX * 2) / sampleW) * img.width));
+  const rh = Math.min(img.height - ry, Math.round(((boxH + padY * 2) / sampleH) * img.height));
+
+  return {
+    x: rx,
+    y: ry,
+    w: rw,
+    h: rh,
+    detected: true,
+    autoRotate: detectAadhaarOrientation(minX, minY, maxX, maxY),
+  };
+}
+
+/**
+ * Pixel-level Auto-Levels (2%-98% histogram stretch), Auto-Gamma,
+ * User Brightness/Contrast mixing, Sharpening, and B&W scan clarity.
+ * Works directly on ImageData so it is 100% reliable on iOS, Android, and Desktop.
+ */
+function applyPixelEnhancements(ctx, width, height, { enhanceScan, bwMode, brightness = 100, contrast = 100 }) {
+  const imgData = ctx.getImageData(0, 0, width, height);
+  const data = imgData.data;
+  const totalPixels = width * height;
+
+  // 1. Build luminance histogram for Auto-Levels
+  const hist = new Uint32Array(256);
+  let lumSum = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const lum = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+    hist[lum]++;
+    lumSum += lum;
+  }
+
+  let low = 0;
+  let high = 255;
+  let gamma = 1.0;
+
+  if (enhanceScan) {
+    const lowTarget = totalPixels * 0.02;
+    const highTarget = totalPixels * 0.98;
+    let cum = 0;
+    for (let i = 0; i < 256; i++) {
+      cum += hist[i];
+      if (cum >= lowTarget) {
+        low = i;
+        break;
+      }
+    }
+    cum = 0;
+    for (let i = 0; i < 256; i++) {
+      cum += hist[i];
+      if (cum >= highTarget) {
+        high = i;
+        break;
+      }
+    }
+    if (high - low < 30) {
+      low = 0;
+      high = 255;
+    }
+
+    const meanLum = lumSum / totalPixels;
+    if (meanLum < 110) gamma = 0.78; // brighten dark/shadowed photo
+    else if (meanLum > 190) gamma = 1.18; // recover slightly overexposed photo
+  }
+
+  const range = Math.max(1, high - low);
+  const brightOffset = ((brightness - 100) / 100) * 85;
+  const contrastFactor = contrast / 100;
+
+  // Precompute LUT for speed
+  const lut = new Uint8ClampedArray(256);
+  for (let v = 0; v < 256; v++) {
+    let norm = (v - low) / range;
+    norm = Math.max(0, Math.min(1, norm));
+    if (gamma !== 1.0) {
+      norm = Math.pow(norm, gamma);
+    }
+    let val = norm * 255;
+    // Apply user contrast & brightness mixing
+    val = (val - 128) * contrastFactor + 128 + brightOffset;
+    lut[v] = Math.max(0, Math.min(255, Math.round(val)));
+  }
+
+  for (let i = 0; i < data.length; i += 4) {
+    if (bwMode) {
+      const lum = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+      const mapped = lut[lum];
+      data[i] = mapped;
+      data[i + 1] = mapped;
+      data[i + 2] = mapped;
+    } else {
+      data[i] = lut[data[i]];
+      data[i + 1] = lut[data[i + 1]];
+      data[i + 2] = lut[data[i + 2]];
+    }
+  }
+
+  // 2. Mild Unsharp Mask for crisp text/QR readability when enhanceScan is enabled
+  if (enhanceScan) {
+    const copy = new Uint8ClampedArray(data);
+    const amount = 0.35;
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        const idx = (y * width + x) * 4;
+        for (let ch = 0; ch < 3; ch++) {
+          const center = copy[idx + ch];
+          const avg =
+            (copy[idx - 4 + ch] +
+              copy[idx + 4 + ch] +
+              copy[idx - width * 4 + ch] +
+              copy[idx + width * 4 + ch]) *
+            0.25;
+          data[idx + ch] = Math.max(0, Math.min(255, Math.round(center + amount * (center - avg))));
+        }
+      }
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+}
+
+/**
+ * Renders a cropped/rotated/enhanced card onto a temporary canvas
+ */
+function renderProcessedCard(img, options = {}) {
+  const {
+    crop = { x: 0, y: 0, w: img.width, h: img.height },
+    rotate = 0,
+    flipH = false,
+    brightness = 100,
+    contrast = 100,
+    enhanceScan = true,
+    bwMode = false,
+  } = options;
+
+  const isRotated90 = rotate % 180 !== 0;
+  const targetW = isRotated90 ? CARD_HEIGHT_PX : CARD_WIDTH_PX;
+  const targetH = isRotated90 ? CARD_WIDTH_PX : CARD_HEIGHT_PX;
+
+  const c = document.createElement('canvas');
+  c.width = CARD_WIDTH_PX;
+  c.height = CARD_HEIGHT_PX;
+  const ctx = c.getContext('2d');
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  ctx.save();
+  ctx.translate(c.width / 2, c.height / 2);
+  ctx.rotate((rotate * Math.PI) / 180);
+  if (flipH) ctx.scale(-1, 1);
+
+  ctx.drawImage(
+    img,
+    crop.x,
+    crop.y,
+    crop.w,
+    crop.h,
+    -targetW / 2,
+    -targetH / 2,
+    targetW,
+    targetH
+  );
+  ctx.restore();
+
+  applyPixelEnhancements(ctx, c.width, c.height, {
+    enhanceScan,
+    bwMode,
+    brightness,
+    contrast,
+  });
+
+  return c;
+}
+
+/**
+ * Composes an A4 sheet with exact Aadhaar-sized cards (or Passport Photo Grid)
+ * Returns { dataUrl, blob }
+ */
+export async function composeA4Sheet({
+  printType = 'id_card',
+  frontImg,
+  backImg,
+  frontOpts = {},
+  backOpts = {},
+  layout = 'stacked',
+  showCutMarks = true,
+  bwMode = false,
+  enhanceScan = true,
+  cardLabel = 'AADHAAR / ID CARD (85.6mm × 54mm)',
+}) {
+  const canvas = document.createElement('canvas');
+  canvas.width = A4_WIDTH_PX;
+  canvas.height = A4_HEIGHT_PX;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, A4_WIDTH_PX, A4_HEIGHT_PX);
+
+  if (printType === 'photo_grid' && frontImg) {
+    // Render 1 enhanced passport photo first, then tile 8x (35mm x 45mm)
+    const pCanvas = document.createElement('canvas');
+    pCanvas.width = PASSPORT_W_PX;
+    pCanvas.height = PASSPORT_H_PX;
+    const pCtx = pCanvas.getContext('2d');
+    const crop = frontOpts.crop || { x: 0, y: 0, w: frontImg.width, h: frontImg.height };
+    pCtx.drawImage(frontImg, crop.x, crop.y, crop.w, crop.h, 0, 0, PASSPORT_W_PX, PASSPORT_H_PX);
+    applyPixelEnhancements(pCtx, PASSPORT_W_PX, PASSPORT_H_PX, {
+      enhanceScan,
+      bwMode,
+      brightness: frontOpts.brightness ?? 100,
+      contrast: frontOpts.contrast ?? 100,
+    });
+
+    const cols = 4;
+    const rows = 2;
+    const gapX = 36;
+    const gapY = 44;
+    const totalW = cols * PASSPORT_W_PX + (cols - 1) * gapX;
+    const startX = Math.round((A4_WIDTH_PX - totalW) / 2);
+    const startY = 120;
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const px = startX + c * (PASSPORT_W_PX + gapX);
+        const py = startY + r * (PASSPORT_H_PX + gapY);
+        ctx.drawImage(pCanvas, px, py);
+        if (showCutMarks) {
+          ctx.strokeStyle = '#94a3b8';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(px, py, PASSPORT_W_PX, PASSPORT_H_PX);
+        }
+      }
+    }
+  } else {
+    const drawCardWithMarks = (cardCanvas, x, y) => {
+      ctx.drawImage(cardCanvas, x, y);
+      if (showCutMarks) {
+        ctx.save();
+        ctx.strokeStyle = '#94a3b8';
+        ctx.setLineDash([8, 6]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x - 2, y - 2, CARD_WIDTH_PX + 4, CARD_HEIGHT_PX + 4);
+        ctx.restore();
+      }
+    };
+
+    if (layout === 'side_by_side' && frontImg && backImg) {
+      const gap = 48;
+      const startX = Math.round((A4_WIDTH_PX - (CARD_WIDTH_PX * 2 + gap)) / 2);
+      const y = 140;
+      const frontC = renderProcessedCard(frontImg, { ...frontOpts, bwMode, enhanceScan });
+      const backC = renderProcessedCard(backImg, { ...backOpts, bwMode, enhanceScan });
+      drawCardWithMarks(frontC, startX, y);
+      drawCardWithMarks(backC, startX + CARD_WIDTH_PX + gap, y);
+    } else {
+      const x = Math.round((A4_WIDTH_PX - CARD_WIDTH_PX) / 2);
+      const topY = 140;
+      if (frontImg) {
+        const frontC = renderProcessedCard(frontImg, { ...frontOpts, bwMode, enhanceScan });
+        drawCardWithMarks(frontC, x, topY);
+      }
+      if (backImg) {
+        const backC = renderProcessedCard(backImg, { ...backOpts, bwMode, enhanceScan });
+        drawCardWithMarks(backC, x, topY + CARD_HEIGHT_PX + 64);
+      }
+    }
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '16px sans-serif';
+    ctx.fillText(`QR Se Print • ${cardLabel}`, 40, A4_HEIGHT_PX - 30);
+  }
+
+  const dataUrl = canvas.toDataURL('image/png', 0.95);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png', 0.95));
+  return { dataUrl, blob };
+}

@@ -1,0 +1,1297 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import { useParams, Link } from 'react-router-dom';
+import { io } from 'socket.io-client';
+import {
+  FileText,
+  CreditCard,
+  Upload,
+  Sparkles,
+  RotateCw,
+  CheckCircle2,
+  Clock,
+  Printer,
+  Banknote,
+  Smartphone,
+  Scissors,
+  ShieldCheck,
+  Languages,
+  AlertCircle,
+  Tag,
+  MessageCircle,
+  Lock,
+  Sparkle,
+  Sun,
+  Moon,
+  History,
+  FlipHorizontal,
+  Crop,
+} from 'lucide-react';
+import SiteFooter from '../components/SiteFooter';
+import InteractiveCropModal from '../components/InteractiveCropModal';
+import { api, API_BASE } from '../utils/api';
+import {
+  loadImageFromFile,
+  autoDetectCardBounds,
+  composeA4Sheet,
+} from '../utils/cardProcessor';
+import { analyzePdfFile } from '../utils/pdfHelper';
+import { translations } from '../utils/i18n';
+
+export default function CustomerPrintPage() {
+  const { shopCode } = useParams();
+  const [shop, setShop] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [lang, setLang] = useState('en');
+  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('qrprint_dark') === '1');
+  const [recentTokens, setRecentTokens] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('qrprint_recent_tokens') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const [brightness, setBrightness] = useState(100);
+  const [contrast, setContrast] = useState(100);
+  const [flipH, setFlipH] = useState(false);
+
+  // Print job state
+  const [printType, setPrintType] = useState('id_card');
+  const [cardPreset, setCardPreset] = useState('aadhaar');
+  const [colorMode, setColorMode] = useState('bw');
+  const [copies, setCopies] = useState(1);
+  const [pageCount, setPageCount] = useState(1);
+  const [pageRange, setPageRange] = useState('all');
+  const [duplex, setDuplex] = useState(false);
+
+  // Add-ons
+  const [lamination, setLamination] = useState(false);
+  const [binding, setBinding] = useState(false);
+  const [urgent, setUrgent] = useState(false);
+
+  // Files & AI Crop state
+  const [pdfFile, setPdfFile] = useState(null);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState('');
+  const [frontFile, setFrontFile] = useState(null);
+  const [backFile, setBackFile] = useState(null);
+  const [frontImgObj, setFrontImgObj] = useState(null);
+  const [backImgObj, setBackImgObj] = useState(null);
+  const [frontOpts, setFrontOpts] = useState({ crop: null, rotate: 0, detected: false, trim: { t: 0, b: 0, l: 0, r: 0 } });
+  const [backOpts, setBackOpts] = useState({ crop: null, rotate: 0, detected: false, trim: { t: 0, b: 0, l: 0, r: 0 } });
+  const [activeCropSide, setActiveCropSide] = useState(null);
+  const [cropModalSide, setCropModalSide] = useState(null);
+  const [layout, setLayout] = useState('stacked');
+  const [showCutMarks, setShowCutMarks] = useState(true);
+  const [enhanceScan, setEnhanceScan] = useState(true);
+  const [aiAnalyzing, setAiAnalyzing] = useState(false);
+  const [composedA4, setComposedA4] = useState({ dataUrl: '', blob: null });
+
+  // Customer & Payment
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [notes, setNotes] = useState('');
+  const [couponCode, setCouponCode] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState(null);
+  const [couponError, setCouponError] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState('cash'); // Cash default!
+
+  // Submission & Live Tracking
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [submittedJob, setSubmittedJob] = useState(null);
+
+  const t = translations[lang] || translations.en;
+
+  useEffect(() => {
+    async function fetchShop() {
+      try {
+        const endpoint = shopCode ? `/public/shop/${shopCode}` : '/public/shop';
+        const { data } = await api.get(endpoint);
+        setShop(data);
+        if (data?.theme?.defaultLang) setLang(data.theme.defaultLang);
+        if (data?.features?.enableIdCardPrint === false && data?.features?.enablePdfPrint) {
+          setPrintType('pdf');
+        }
+      } catch (err) {
+        console.error('Failed to load shop:', err);
+      } finally {
+        setLoading(false);
+      }
+    }
+    fetchShop();
+  }, [shopCode]);
+
+  // Listen for live job status updates once submitted
+  useEffect(() => {
+    if (!submittedJob?.tokenNumber) return;
+    const socket = io(API_BASE);
+    const eventName = `job_update_${submittedJob.tokenNumber}`;
+    socket.on(eventName, (updatedJob) => {
+      setSubmittedJob(updatedJob);
+    });
+    return () => {
+      socket.off(eventName);
+      socket.disconnect();
+    };
+  }, [submittedJob?.tokenNumber]);
+
+  const applyTrimToCrop = (img, baseCrop, trim) => {
+    if (!img || !baseCrop) return baseCrop;
+    const dxL = Math.round((trim.l / 100) * baseCrop.w);
+    const dxR = Math.round((trim.r / 100) * baseCrop.w);
+    const dyT = Math.round((trim.t / 100) * baseCrop.h);
+    const dyB = Math.round((trim.b / 100) * baseCrop.h);
+    return {
+      x: Math.max(0, baseCrop.x + dxL),
+      y: Math.max(0, baseCrop.y + dyT),
+      w: Math.max(20, baseCrop.w - dxL - dxR),
+      h: Math.max(20, baseCrop.h - dyT - dyB),
+    };
+  };
+
+  // Re-compose A4 sheet whenever ID card / photo grid options change
+  const regenerateA4 = useCallback(async () => {
+    if (printType === 'pdf') return;
+    if (!frontImgObj && !backImgObj) {
+      setComposedA4({ dataUrl: '', blob: null });
+      return;
+    }
+    const labelMap = {
+      aadhaar: 'AADHAAR CARD (85.6mm × 54mm)',
+      pan: 'PAN CARD (85.6mm × 54mm)',
+      voter: 'VOTER ID (85.6mm × 54mm)',
+      driving: 'DRIVING LICENSE (85.6mm × 54mm)',
+      custom: 'ID CARD (85.6mm × 54mm)',
+    };
+    const res = await composeA4Sheet({
+      printType,
+      frontImg: frontImgObj,
+      backImg: backImgObj,
+      frontOpts: {
+        ...frontOpts,
+        crop: applyTrimToCrop(frontImgObj, frontOpts.crop, frontOpts.trim || { t: 0, b: 0, l: 0, r: 0 }),
+        brightness,
+        contrast,
+        flipH,
+      },
+      backOpts: {
+        ...backOpts,
+        crop: applyTrimToCrop(backImgObj, backOpts.crop, backOpts.trim || { t: 0, b: 0, l: 0, r: 0 }),
+        brightness,
+        contrast,
+        flipH,
+      },
+      layout,
+      showCutMarks,
+      bwMode: colorMode === 'bw',
+      enhanceScan,
+      cardLabel: labelMap[cardPreset] || 'ID CARD',
+    });
+    setComposedA4(res);
+  }, [
+    printType,
+    frontImgObj,
+    backImgObj,
+    frontOpts,
+    backOpts,
+    layout,
+    showCutMarks,
+    colorMode,
+    enhanceScan,
+    cardPreset,
+    brightness,
+    contrast,
+    flipH,
+  ]);
+
+  useEffect(() => {
+    regenerateA4();
+  }, [regenerateA4]);
+
+  const handleCardUpload = async (side, file) => {
+    if (!file) return;
+    setAiAnalyzing(true);
+    try {
+      const img = await loadImageFromFile(file);
+      let bounds = autoDetectCardBounds(img, { side, cardPreset });
+      let aiRotate = bounds.autoRotate || 0;
+
+      // Try optional Gemini Vision AI crop if backend has GEMINI_API_KEY
+      try {
+        const tmp = document.createElement('canvas');
+        const tw = Math.min(640, img.width);
+        const th = Math.round((img.height / img.width) * tw);
+        tmp.width = tw;
+        tmp.height = th;
+        tmp.getContext('2d').drawImage(img, 0, 0, tw, th);
+        const b64 = tmp.toDataURL('image/jpeg', 0.8).split(',')[1];
+        const { data: aiRes } = await api.post('/public/ai-analyze-card', {
+          imageBase64: b64,
+          mimeType: 'image/jpeg',
+          cardType: printType,
+          side,
+          cardPreset,
+        });
+        if (aiRes?.aiAvailable && Array.isArray(aiRes.box) && aiRes.box.length === 4) {
+          const [ymin, xmin, ymax, xmax] = aiRes.box;
+          const ax = Math.max(0, Math.round((xmin / 1000) * img.width));
+          const ay = Math.max(0, Math.round((ymin / 1000) * img.height));
+          const aw = Math.min(img.width - ax, Math.round(((xmax - xmin) / 1000) * img.width));
+          const ah = Math.min(img.height - ay, Math.round(((ymax - ymin) / 1000) * img.height));
+          if (aw > 30 && ah > 30) {
+            bounds = { x: ax, y: ay, w: aw, h: ah, detected: true };
+          }
+          if ([0, 90, 180, 270].includes(aiRes.rotate)) aiRotate = aiRes.rotate;
+          if (aiRes.brightness) setBrightness(aiRes.brightness);
+          if (aiRes.contrast) setContrast(aiRes.contrast);
+        }
+      } catch (_) {}
+
+      const optsObj = {
+        crop: bounds,
+        rotate: aiRotate,
+        detected: bounds.detected,
+        trim: { t: 0, b: 0, l: 0, r: 0 },
+      };
+
+      if (side === 'front') {
+        setFrontFile(file);
+        setFrontImgObj(img);
+        setFrontOpts(optsObj);
+      } else {
+        setBackFile(file);
+        setBackImgObj(img);
+        setBackOpts(optsObj);
+      }
+      setActiveCropSide(side);
+    } catch (err) {
+      console.error('Image load error:', err);
+    } finally {
+      setTimeout(() => setAiAnalyzing(false), 300);
+    }
+  };
+
+  const handlePdfUpload = async (file) => {
+    if (!file) return;
+    setPdfFile(file);
+    if (file.type === 'application/pdf') {
+      const info = await analyzePdfFile(file);
+      setPageCount(info.pageCount);
+      setPdfPreviewUrl(info.previewUrl || '');
+    } else {
+      // Single image in document mode
+      setPageCount(1);
+      setPdfPreviewUrl(URL.createObjectURL(file));
+    }
+  };
+
+  // Price calculation (mirrors backend)
+  const calculateSubtotal = () => {
+    if (!shop?.pricing) return 0;
+    const p = shop.pricing;
+    let basePerCopy = 0;
+    if (printType === 'id_card') {
+      basePerCopy = colorMode === 'color' ? p.idCardSheetColor : p.idCardSheetBw;
+    } else {
+      const perPage = colorMode === 'color' ? p.colorPerPage : p.bwPerPage;
+      basePerCopy = perPage * Math.max(1, pageCount);
+    }
+    let total = basePerCopy * Math.max(1, copies);
+    if (lamination && shop.features?.enableLamination) total += p.laminationFee * copies;
+    if (binding && shop.features?.enableBinding) total += p.spiralBindingFee;
+    if (urgent && shop.features?.enableUrgentQueue) total += p.urgentPriorityFee;
+    return Math.round(total);
+  };
+
+  const subtotal = calculateSubtotal();
+  const discount = appliedCoupon ? appliedCoupon.discountAmount : 0;
+  const totalPages = (printType === 'pdf' ? pageCount : 1) * Math.max(1, copies);
+  const bulkDiscount =
+    shop?.pricing?.bulkDiscountMinPages > 0 &&
+    shop?.pricing?.bulkDiscountPercent > 0 &&
+    totalPages >= shop.pricing.bulkDiscountMinPages
+      ? Math.round((subtotal * shop.pricing.bulkDiscountPercent) / 100)
+      : 0;
+  const finalTotal = Math.max(0, subtotal - discount - bulkDiscount);
+
+  const handleApplyCoupon = async () => {
+    setCouponError('');
+    if (!couponCode.trim()) return;
+    try {
+      const { data } = await api.post('/public/coupons/validate', {
+        code: couponCode,
+        orderAmount: subtotal,
+      });
+      setAppliedCoupon(data);
+    } catch (err) {
+      setAppliedCoupon(null);
+      setCouponError(err.response?.data?.error || 'Invalid coupon');
+    }
+  };
+
+  const handleSubmitPrint = async (e) => {
+    e.preventDefault();
+    setSubmitError('');
+
+    if (shop?.features?.requireCustomerPhone && !customerPhone.trim()) {
+      setSubmitError('Please enter your phone number.');
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append('shopCode', shop?.shopCode || 'QRPRINT01');
+    formData.append('printType', printType);
+    formData.append('cardPreset', printType === 'id_card' ? cardPreset : 'none');
+    formData.append('colorMode', colorMode);
+    formData.append('copies', String(copies));
+    formData.append('pageCount', String(printType === 'pdf' ? pageCount : 1));
+    formData.append('pageRange', pageRange);
+    formData.append('duplex', String(duplex));
+    formData.append('lamination', String(lamination));
+    formData.append('binding', String(binding));
+    formData.append('urgent', String(urgent));
+    formData.append('customerName', customerName || 'Walk-in Customer');
+    formData.append('customerPhone', customerPhone);
+    formData.append('notes', notes);
+    formData.append('paymentMethod', paymentMethod);
+    if (appliedCoupon?.code) {
+      formData.append('couponCode', appliedCoupon.code);
+    }
+
+    if (printType === 'pdf') {
+      if (!pdfFile) {
+        setSubmitError('Please upload a PDF or document image first.');
+        return;
+      }
+      formData.append('files', pdfFile);
+    } else {
+      if (!frontFile && !backFile) {
+        setSubmitError('Please upload at least the front image of your card/photo.');
+        return;
+      }
+      if (frontFile) formData.append('files', frontFile);
+      if (backFile) formData.append('files', backFile);
+      if (composedA4.blob) {
+        formData.append('composedA4', composedA4.blob, 'a4-composed-print.png');
+      }
+    }
+
+    setSubmitting(true);
+    try {
+      const { data } = await api.post('/public/jobs', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setSubmittedJob(data);
+      const updatedRecent = [data.tokenNumber, ...recentTokens.filter((x) => x !== data.tokenNumber)].slice(0, 5);
+      setRecentTokens(updatedRecent);
+      localStorage.setItem('qrprint_recent_tokens', JSON.stringify(updatedRecent));
+    } catch (err) {
+      setSubmitError(err.response?.data?.error || 'Failed to send print request.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <div className="animate-spin rounded-full h-10 w-10 border-4 border-indigo-600 border-t-transparent" />
+      </div>
+    );
+  }
+
+  const primaryColor = shop?.theme?.primaryColor || '#4f46e5';
+
+  // Live Tracking View after submission
+  if (submittedJob) {
+    const statusMap = {
+      pending: { label: 'Waiting for Admin Approval', color: 'bg-amber-100 text-amber-800', icon: Clock },
+      approved: { label: 'Approved & Sent to Printer', color: 'bg-blue-100 text-blue-800', icon: Printer },
+      printing: { label: 'Printing in Progress...', color: 'bg-indigo-100 text-indigo-800', icon: Printer },
+      completed: { label: 'Printed & Ready for Pickup!', color: 'bg-emerald-100 text-emerald-800', icon: CheckCircle2 },
+      rejected: { label: 'Request Rejected', color: 'bg-rose-100 text-rose-800', icon: AlertCircle },
+    };
+    const st = statusMap[submittedJob.status] || statusMap.pending;
+    const StatusIcon = st.icon;
+    const waText = encodeURIComponent(
+      `Hi ${shop?.shopName}, I sent a print job!\nToken: ${submittedJob.tokenNumber}\nAmount: ₹${submittedJob.totalAmount} (Cash)`
+    );
+
+    return (
+      <div className="min-h-screen bg-slate-50 py-8 px-4">
+        <div className="max-w-lg mx-auto bg-white rounded-3xl shadow-xl border border-slate-100 p-6 sm:p-8 text-center">
+          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-600 mb-4">
+            <StatusIcon className="w-8 h-8" />
+          </div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Your Print Token</p>
+          <h1 className="text-4xl font-extrabold text-slate-900 mt-1">{submittedJob.tokenNumber}</h1>
+          <div className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-sm font-semibold mt-4 ${st.color}`}>
+            <StatusIcon className="w-4 h-4" />
+            {st.label}
+          </div>
+
+          {submittedJob.status === 'rejected' && submittedJob.rejectionReason && (
+            <div className="mt-4 p-3 rounded-xl bg-rose-50 text-rose-700 text-sm">
+              Reason: {submittedJob.rejectionReason}
+            </div>
+          )}
+
+          <div className="mt-6 bg-slate-50 rounded-2xl p-4 text-left space-y-2 text-sm">
+            <div className="flex justify-between">
+              <span className="text-slate-500">Customer</span>
+              <span className="font-semibold text-slate-800">{submittedJob.customerName}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Type</span>
+              <span className="font-semibold text-slate-800 uppercase">{submittedJob.printType.replace('_', ' ')}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Copies / Pages</span>
+              <span className="font-semibold text-slate-800">
+                {submittedJob.copies} × {submittedJob.pageCount} page(s) ({submittedJob.colorMode.toUpperCase()})
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Payment</span>
+              <span className="font-semibold text-emerald-700">Cash at Counter (₹{submittedJob.totalAmount})</span>
+            </div>
+          </div>
+
+          <div className="mt-6 flex flex-col sm:flex-row gap-3">
+            {shop?.whatsappNumber && (
+              <a
+                href={`https://wa.me/${shop.whatsappNumber}?text=${waText}`}
+                target="_blank"
+                rel="noreferrer"
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm transition"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Share on WhatsApp
+              </a>
+            )}
+            <button
+              onClick={() => window.location.reload()}
+              className="flex-1 px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm transition"
+            >
+              Print Another File
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const toggleDark = () => {
+    const next = !darkMode;
+    setDarkMode(next);
+    localStorage.setItem('qrprint_dark', next ? '1' : '0');
+  };
+
+  return (
+    <div className={`min-h-screen flex flex-col ${darkMode ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
+      {/* Top Navbar */}
+      <header className={`sticky top-0 z-30 backdrop-blur border-b ${darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white/90 border-slate-200'}`}>
+        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className="w-10 h-10 rounded-xl flex items-center justify-center text-white font-bold shadow-sm shrink-0"
+              style={{ backgroundColor: primaryColor }}
+            >
+              <Printer className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="font-bold text-base sm:text-lg truncate">{shop?.shopName || 'QR Se Print'}</h1>
+              <p className="text-xs text-slate-500 truncate">{shop?.tagline}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${
+                shop?.isOpen ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
+              }`}
+            >
+              <span className={`w-2 h-2 rounded-full ${shop?.isOpen ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+              {shop?.isOpen ? t.openBadge : t.closedBadge}
+            </span>
+
+            <button
+              onClick={toggleDark}
+              className="p-1.5 rounded-lg border border-slate-200 text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
+              title="Toggle Dark Mode"
+            >
+              {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
+            </button>
+
+            <button
+              onClick={() => setLang(lang === 'en' ? 'hi' : 'en')}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold hover:bg-slate-100"
+              title="Switch Language"
+            >
+              <Languages className="w-3.5 h-3.5" />
+              {lang === 'en' ? 'हिंदी' : 'EN'}
+            </button>
+
+            <Link
+              to="/track"
+              className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold"
+            >
+              Track Token
+            </Link>
+            <Link
+              to="/admin"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-semibold"
+            >
+              Admin
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      {/* Announcement Banner */}
+      {shop?.announcement && (
+        <div
+          className="text-white text-center text-xs sm:text-sm py-2 px-4 font-medium"
+          style={{ backgroundColor: primaryColor }}
+        >
+          <Sparkle className="w-3.5 h-3.5 inline mr-1.5 -mt-0.5" />
+          {shop.announcement}
+        </div>
+      )}
+
+      {/* Shop Closed Overlay */}
+      {shop && !shop.isOpen ? (
+        <div className="max-w-xl mx-auto mt-12 px-4">
+          <div className="bg-white rounded-3xl shadow-lg border border-rose-100 p-8 text-center">
+            <div className="w-16 h-16 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto mb-4">
+              <Clock className="w-8 h-8" />
+            </div>
+            <h2 className="text-2xl font-bold text-slate-900">Shop is Currently Closed</h2>
+            <p className="text-slate-600 mt-2">{shop.closedMessage}</p>
+            <p className="text-sm text-slate-400 mt-4">Hours: {shop.openHours}</p>
+          </div>
+        </div>
+      ) : (
+        <main className="max-w-5xl mx-auto px-4 mt-6">
+          {/* Hero & Live Queue Info */}
+          <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 className={`text-2xl sm:text-3xl font-extrabold ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+                {shop?.theme?.heroTitle || 'Instant Smart Printing'}
+              </h2>
+              <p className={`text-sm sm:text-base mt-1 ${darkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                {shop?.theme?.heroSubtitle}
+              </p>
+            </div>
+            {shop?.queueStats && (
+              <div className="flex items-center gap-2 text-xs font-semibold px-3 py-1.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
+                <Clock className="w-3.5 h-3.5" />
+                Queue: {shop.queueStats.pendingCount} pending (~{shop.queueStats.estimatedWaitMinutes} min wait)
+              </div>
+            )}
+          </div>
+
+          {/* Recent Tokens Quick Bar */}
+          {recentTokens.length > 0 && (
+            <div className="mb-5 flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center gap-1 text-slate-500 font-semibold">
+                <History className="w-3.5 h-3.5" /> Recent Tokens:
+              </span>
+              {recentTokens.map((tok) => (
+                <Link
+                  key={tok}
+                  to={`/track/${tok}`}
+                  className="px-2.5 py-1 rounded-full bg-white border border-slate-200 text-indigo-600 font-bold hover:bg-indigo-50"
+                >
+                  {tok}
+                </Link>
+              ))}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmitPrint} className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Left Column: Steps 1 & 2 */}
+            <div className="lg:col-span-7 space-y-6">
+              {/* Step 1: Print Type */}
+              <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                <h3 className="font-bold text-slate-800 mb-3">{t.selectPrintType}</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {shop?.features?.enableIdCardPrint !== false && (
+                    <button
+                      type="button"
+                      onClick={() => setPrintType('id_card')}
+                      className={`p-3.5 rounded-xl border-2 text-left transition ${
+                        printType === 'id_card'
+                          ? 'border-indigo-600 bg-indigo-50/60'
+                          : 'border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <CreditCard className="w-6 h-6 text-indigo-600 mb-2" />
+                      <div className="font-bold text-sm">{t.idCardPrint}</div>
+                      <div className="text-xs text-slate-500 mt-0.5">{t.idCardDesc}</div>
+                    </button>
+                  )}
+
+                  {shop?.features?.enablePdfPrint !== false && (
+                    <button
+                      type="button"
+                      onClick={() => setPrintType('pdf')}
+                      className={`p-3.5 rounded-xl border-2 text-left transition ${
+                        printType === 'pdf'
+                          ? 'border-indigo-600 bg-indigo-50/60'
+                          : 'border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <FileText className="w-6 h-6 text-indigo-600 mb-2" />
+                      <div className="font-bold text-sm">{t.pdfPrint}</div>
+                      <div className="text-xs text-slate-500 mt-0.5">{t.pdfDesc}</div>
+                    </button>
+                  )}
+                </div>
+              </section>
+
+              {/* Step 2: Upload & AI Auto-Crop */}
+              <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="font-bold text-slate-800">{t.uploadFiles}</h3>
+                  {aiAnalyzing && (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 animate-pulse">
+                      <Sparkles className="w-3.5 h-3.5" /> AI Auto-Cropping...
+                    </span>
+                  )}
+                </div>
+
+                {printType === 'pdf' ? (
+                  <div>
+                    <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 hover:border-indigo-500 rounded-2xl p-6 cursor-pointer bg-slate-50/60 transition">
+                      <Upload className="w-8 h-8 text-indigo-500 mb-2" />
+                      <span className="font-semibold text-sm text-slate-700">
+                        {pdfFile ? pdfFile.name : 'Tap to upload PDF or Image'}
+                      </span>
+                      <span className="text-xs text-slate-400 mt-1">PDF, JPG, PNG up to 25MB</span>
+                      <input
+                        type="file"
+                        accept="application/pdf,image/*"
+                        className="hidden"
+                        onChange={(e) => handlePdfUpload(e.target.files?.[0])}
+                      />
+                    </label>
+
+                    {pdfFile && (
+                      <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+                          <div className="font-semibold text-slate-700">Detected Pages: {pageCount}</div>
+                          <label className="block text-slate-500 mt-2">Page Range (e.g. all or 1-3)</label>
+                          <input
+                            type="text"
+                            value={pageRange}
+                            onChange={(e) => setPageRange(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-sm"
+                          />
+                        </div>
+                        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+                          <span className="text-sm font-medium">Double-Sided (Duplex)</span>
+                          <input
+                            type="checkbox"
+                            checked={duplex}
+                            onChange={(e) => setDuplex(e.target.checked)}
+                            className="w-4 h-4 accent-indigo-600"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {printType === 'id_card' && (
+                      <div className="flex flex-wrap gap-2">
+                        {[
+                          { id: 'aadhaar', label: 'Aadhaar Card (Front & Back)' },
+                          { id: 'pan', label: 'PAN Card (Single Side)' },
+                          { id: 'custom', label: 'Custom Card' },
+                        ].map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => {
+                              setCardPreset(preset.id);
+                              if (preset.id === 'pan') {
+                                setBackFile(null);
+                                setBackImgObj(null);
+                              }
+                            }}
+                            className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
+                              cardPreset === preset.id
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className={`grid grid-cols-1 ${printType === 'id_card' && cardPreset !== 'pan' ? 'sm:grid-cols-2' : ''} gap-3`}>
+                      {/* Front Upload */}
+                      <div className="border-2 border-dashed border-slate-300 rounded-2xl p-4 bg-slate-50/60 text-center">
+                        <label className="cursor-pointer block">
+                          <Upload className="w-6 h-6 text-indigo-500 mx-auto mb-1.5" />
+                          <div className="text-xs font-bold text-slate-700">
+                            {cardPreset === 'pan' ? 'PAN Card (Single Side)' : 'Front Side'}
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                            {frontFile ? frontFile.name : 'Tap to choose image'}
+                          </div>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => handleCardUpload('front', e.target.files?.[0])}
+                          />
+                        </label>
+                        {frontImgObj && (
+                          <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                            {frontOpts.detected && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">
+                                AI Cropped
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFrontOpts((o) => ({ ...o, rotate: (o.rotate + 90) % 360 }))
+                              }
+                              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-white border border-slate-200 hover:bg-slate-100"
+                            >
+                              <RotateCw className="w-3 h-3" /> Rotate
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCropModalSide('front')}
+                              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-indigo-600 text-white font-semibold"
+                            >
+                              <Crop className="w-3 h-3" /> Custom Area
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setActiveCropSide(activeCropSide === 'front' ? null : 'front')}
+                              className="text-xs px-2 py-1 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold"
+                            >
+                              Trim %
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Back Upload (hidden for single-side PAN card) */}
+                      {printType === 'id_card' && cardPreset !== 'pan' && (
+                        <div className="border-2 border-dashed border-slate-300 rounded-2xl p-4 bg-slate-50/60 text-center">
+                          <label className="cursor-pointer block">
+                            <Upload className="w-6 h-6 text-indigo-500 mx-auto mb-1.5" />
+                            <div className="text-xs font-bold text-slate-700">Back Side (Optional)</div>
+                            <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                              {backFile ? backFile.name : 'Tap to choose image'}
+                            </div>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => handleCardUpload('back', e.target.files?.[0])}
+                            />
+                          </label>
+                          {backImgObj && (
+                            <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                              {backOpts.detected && (
+                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">
+                                  AI Cropped
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBackOpts((o) => ({ ...o, rotate: (o.rotate + 90) % 360 }))
+                                }
+                                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-white border border-slate-200 hover:bg-slate-100"
+                              >
+                                <RotateCw className="w-3 h-3" /> Rotate
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setCropModalSide('back')}
+                                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-indigo-600 text-white font-semibold"
+                              >
+                                <Crop className="w-3 h-3" /> Custom Area
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveCropSide(activeCropSide === 'back' ? null : 'back')}
+                                className="text-xs px-2 py-1 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold"
+                              >
+                                Trim %
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Smart A4 Layout Controls */}
+                    {printType === 'id_card' && (frontImgObj || backImgObj) && (
+                      <div className="space-y-3 pt-2 border-t border-slate-100 text-xs">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => setLayout(layout === 'stacked' ? 'side_by_side' : 'stacked')}
+                            className="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-800 hover:bg-slate-200 font-semibold"
+                          >
+                            Layout: {layout === 'stacked' ? 'Top & Bottom' : 'Side by Side'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setFlipH((v) => !v)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-800 hover:bg-slate-200 font-semibold"
+                          >
+                            <FlipHorizontal className="w-3.5 h-3.5" /> Flip
+                          </button>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={showCutMarks}
+                              onChange={(e) => setShowCutMarks(e.target.checked)}
+                              className="accent-indigo-600"
+                            />
+                            <Scissors className="w-3.5 h-3.5 text-slate-500" /> Cut Marks
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={enhanceScan}
+                              onChange={(e) => setEnhanceScan(e.target.checked)}
+                              className="accent-indigo-600"
+                            />
+                            <Sparkles className="w-3.5 h-3.5 text-indigo-500" /> AI Clarity Boost
+                          </label>
+                        </div>
+                        {/* Fine-tune Crop Trim Sliders */}
+                        {activeCropSide && (activeCropSide === 'front' ? frontImgObj : backImgObj) && (
+                          <div className="p-3 rounded-xl bg-indigo-50/60 border border-indigo-100 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-indigo-900 uppercase">
+                                Fine-Tune {activeCropSide} Crop Area
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const imgRef = activeCropSide === 'front' ? frontImgObj : backImgObj;
+                                  const setter = activeCropSide === 'front' ? setFrontOpts : setBackOpts;
+                                  setter((o) => ({
+                                    ...o,
+                                    crop: { x: 0, y: 0, w: imgRef.width, h: imgRef.height },
+                                    trim: { t: 0, b: 0, l: 0, r: 0 },
+                                  }));
+                                }}
+                                className="text-[11px] text-indigo-600 font-semibold hover:underline"
+                              >
+                                Use Full Image
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                              {[
+                                { k: 't', label: 'Trim Top' },
+                                { k: 'b', label: 'Trim Bottom' },
+                                { k: 'l', label: 'Trim Left' },
+                                { k: 'r', label: 'Trim Right' },
+                              ].map((edge) => {
+                                const currentOpts = activeCropSide === 'front' ? frontOpts : backOpts;
+                                const setter = activeCropSide === 'front' ? setFrontOpts : setBackOpts;
+                                const val = currentOpts.trim?.[edge.k] ?? 0;
+                                return (
+                                  <label key={edge.k} className="block">
+                                    <span className="text-[10px] text-slate-600">{edge.label} ({val}%)</span>
+                                    <input
+                                      type="range"
+                                      min="0"
+                                      max="40"
+                                      value={val}
+                                      onChange={(e) =>
+                                        setter((o) => ({
+                                          ...o,
+                                          trim: { ...(o.trim || { t: 0, b: 0, l: 0, r: 0 }), [edge.k]: Number(e.target.value) },
+                                        }))
+                                      }
+                                      className="w-full accent-indigo-600"
+                                    />
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-3">
+                          <label className="block">
+                            <span className="text-[11px] text-slate-500">Brightness ({brightness}%)</span>
+                            <input
+                              type="range"
+                              min="70"
+                              max="140"
+                              value={brightness}
+                              onChange={(e) => setBrightness(Number(e.target.value))}
+                              className="w-full accent-indigo-600"
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="text-[11px] text-slate-500">Contrast ({contrast}%)</span>
+                            <input
+                              type="range"
+                              min="70"
+                              max="150"
+                              value={contrast}
+                              onChange={(e) => setContrast(Number(e.target.value))}
+                              className="w-full accent-indigo-600"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              {/* Print Options & Customer Info */}
+              <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+                <h3 className="font-bold text-slate-800">{t.printSettings}</h3>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setColorMode('bw')}
+                    className={`p-3 rounded-xl border-2 text-left transition ${
+                      colorMode === 'bw'
+                        ? 'border-indigo-600 bg-indigo-50/50'
+                        : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="font-bold text-sm">{t.bwLabel}</div>
+                    <div className="text-xs text-slate-500">
+                      ₹{printType === 'id_card' ? shop?.pricing?.idCardSheetBw : shop?.pricing?.bwPerPage} /{' '}
+                      {printType === 'id_card' ? 'A4 sheet' : 'page'}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setColorMode('color')}
+                    className={`p-3 rounded-xl border-2 text-left transition ${
+                      colorMode === 'color'
+                        ? 'border-indigo-600 bg-indigo-50/50'
+                        : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="font-bold text-sm">{t.colorLabel}</div>
+                    <div className="text-xs text-slate-500">
+                      ₹{printType === 'id_card' ? shop?.pricing?.idCardSheetColor : shop?.pricing?.colorPerPage} /{' '}
+                      {printType === 'id_card' ? 'A4 sheet' : 'page'}
+                    </div>
+                  </button>
+                </div>
+
+                {/* Copies & Add-ons */}
+                <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+                  <div className="flex items-center gap-3">
+                    <span className="text-sm font-semibold text-slate-700">{t.copies}:</span>
+                    <div className="flex items-center border border-slate-300 rounded-lg overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setCopies((c) => Math.max(1, c - 1))}
+                        className="px-3 py-1 bg-slate-100 hover:bg-slate-200 font-bold"
+                      >
+                        -
+                      </button>
+                      <span className="px-4 py-1 font-bold text-sm">{copies}</span>
+                      <button
+                        type="button"
+                        onClick={() => setCopies((c) => Math.min(100, c + 1))}
+                        className="px-3 py-1 bg-slate-100 hover:bg-slate-200 font-bold"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-3 text-xs">
+                    {shop?.features?.enableLamination && (
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 cursor-pointer hover:bg-slate-50">
+                        <input
+                          type="checkbox"
+                          checked={lamination}
+                          onChange={(e) => setLamination(e.target.checked)}
+                          className="accent-indigo-600"
+                        />
+                        Lamination (+₹{shop.pricing.laminationFee})
+                      </label>
+                    )}
+                    {shop?.features?.enableBinding && printType === 'pdf' && (
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 cursor-pointer hover:bg-slate-50">
+                        <input
+                          type="checkbox"
+                          checked={binding}
+                          onChange={(e) => setBinding(e.target.checked)}
+                          className="accent-indigo-600"
+                        />
+                        Spiral Binding (+₹{shop.pricing.spiralBindingFee})
+                      </label>
+                    )}
+                    {shop?.features?.enableUrgentQueue && (
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50/50 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={urgent}
+                          onChange={(e) => setUrgent(e.target.checked)}
+                          className="accent-amber-600"
+                        />
+                        Urgent Priority (+₹{shop.pricing.urgentPriorityFee})
+                      </label>
+                    )}
+                  </div>
+                </div>
+
+                {/* Customer Details */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                  <input
+                    type="text"
+                    placeholder="Your Name (e.g. Rahul)"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <input
+                    type="tel"
+                    placeholder={`Phone ${shop?.features?.requireCustomerPhone ? '(Required)' : '(Optional)'}`}
+                    value={customerPhone}
+                    onChange={(e) => setCustomerPhone(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <input
+                  type="text"
+                  placeholder="Special note for shopkeeper (optional)"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </section>
+            </div>
+
+            {/* Right Column: Live A4 Preview & Payment */}
+            <div className="lg:col-span-5 space-y-6">
+              {/* Live A4 Preview */}
+              <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="font-bold text-slate-800">{t.previewTitle}</h3>
+                  <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
+                    A4 (210×297mm)
+                  </span>
+                </div>
+
+                <div className="bg-slate-100 rounded-xl p-4 flex items-center justify-center min-h-[280px]">
+                  {printType === 'pdf' ? (
+                    pdfPreviewUrl ? (
+                      <div className="bg-white shadow-md rounded overflow-hidden max-w-[220px] border border-slate-200">
+                        <img
+                          src={pdfPreviewUrl}
+                          alt="PDF Preview"
+                          className={`w-full h-auto ${colorMode === 'bw' ? 'grayscale' : ''}`}
+                        />
+                        <div className="text-[11px] text-center py-1 bg-slate-50 text-slate-500">
+                          Page 1 of {pageCount}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-center text-slate-400 text-sm">
+                        <FileText className="w-10 h-10 mx-auto mb-2 opacity-40" />
+                        Upload a PDF to preview
+                      </div>
+                    )
+                  ) : composedA4.dataUrl ? (
+                    <div className="bg-white shadow-lg rounded overflow-hidden max-w-[240px] border border-slate-200">
+                      <img src={composedA4.dataUrl} alt="A4 Composed Preview" className="w-full h-auto" />
+                    </div>
+                  ) : (
+                    <div className="text-center text-slate-400 text-sm">
+                      <CreditCard className="w-10 h-10 mx-auto mb-2 opacity-40" />
+                      Upload ID card to see exact Aadhaar-size A4 preview
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* Coupon & Payment */}
+              <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+                {shop?.features?.allowCoupons && (
+                  <div>
+                    <div className="flex gap-2">
+                      <div className="relative flex-1">
+                        <Tag className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                        <input
+                          type="text"
+                          placeholder="Coupon code (try WELCOME10)"
+                          value={couponCode}
+                          onChange={(e) => setCouponCode(e.target.value)}
+                          className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-sm uppercase"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleApplyCoupon}
+                        className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                    {couponError && <p className="text-xs text-rose-600 mt-1">{couponError}</p>}
+                    {appliedCoupon && (
+                      <p className="text-xs text-emerald-600 font-semibold mt-1">
+                        Coupon {appliedCoupon.code} applied! Saved ₹{appliedCoupon.discountAmount}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="font-bold text-slate-800 text-sm">{t.paymentTitle}</h3>
+                    <Link to="/payment-info" className="text-xs text-indigo-600 hover:underline">
+                      Payment Info
+                    </Link>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="flex items-center justify-between p-3 rounded-xl border-2 border-indigo-600 bg-indigo-50/50 cursor-pointer">
+                      <div className="flex items-center gap-2.5">
+                        <input
+                          type="radio"
+                          name="paymentMethod"
+                          value="cash"
+                          checked={paymentMethod === 'cash'}
+                          onChange={() => setPaymentMethod('cash')}
+                          className="accent-indigo-600"
+                        />
+                        <Banknote className="w-5 h-5 text-emerald-600" />
+                        <span className="text-sm font-semibold">{t.cashPay}</span>
+                      </div>
+                      <span className="text-xs font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                        Active
+                      </span>
+                    </label>
+
+                    <label
+                      className={`flex items-center justify-between p-3 rounded-xl border-2 ${
+                        shop?.paymentGateway?.onlineEnabled
+                          ? 'border-slate-200 cursor-pointer hover:border-indigo-300'
+                          : 'border-slate-200 bg-slate-50 opacity-70 cursor-not-allowed'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <input
+                          type="radio"
+                          name="paymentMethod"
+                          value="online"
+                          disabled={!shop?.paymentGateway?.onlineEnabled}
+                          checked={paymentMethod === 'online'}
+                          onChange={() => setPaymentMethod('online')}
+                          className="accent-indigo-600"
+                        />
+                        <Smartphone className="w-5 h-5 text-slate-500" />
+                        <span className="text-sm font-semibold">{t.onlinePay}</span>
+                      </div>
+                      {!shop?.paymentGateway?.onlineEnabled && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">
+                          <Lock className="w-3 h-3" /> {t.comingSoon}
+                        </span>
+                      )}
+                    </label>
+                  </div>
+                </div>
+
+                {/* Price Breakdown */}
+                <div className="border-t border-slate-100 pt-3 space-y-1.5 text-sm">
+                  <div className="flex justify-between text-slate-500">
+                    <span>Subtotal</span>
+                    <span>₹{subtotal}</span>
+                  </div>
+                  {discount > 0 && (
+                    <div className="flex justify-between text-emerald-600">
+                      <span>Coupon Discount</span>
+                      <span>-₹{discount}</span>
+                    </div>
+                  )}
+                  {bulkDiscount > 0 && (
+                    <div className="flex justify-between text-emerald-600">
+                      <span>Bulk Print Discount ({shop?.pricing?.bulkDiscountPercent}% off)</span>
+                      <span>-₹{bulkDiscount}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-lg font-extrabold text-slate-900 pt-1">
+                    <span>Total Payable</span>
+                    <span>₹{finalTotal}</span>
+                  </div>
+                </div>
+
+                {submitError && (
+                  <div className="p-3 rounded-xl bg-rose-50 text-rose-700 text-xs font-medium">
+                    {submitError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full py-3.5 rounded-xl text-white font-bold text-sm shadow-lg hover:opacity-95 transition disabled:opacity-60 flex items-center justify-center gap-2"
+                  style={{ backgroundColor: primaryColor }}
+                >
+                  <Printer className="w-4 h-4" />
+                  {submitting ? t.submitting : `${t.sendPrintBtn} • ₹${finalTotal}`}
+                </button>
+
+                <p className="text-[11px] text-slate-400 flex items-center justify-center gap-1.5 text-center">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  {shop?.theme?.footerNote}
+                </p>
+              </section>
+            </div>
+          </form>
+
+          {/* Optional Google AdSense Slot */}
+          {shop?.adsense?.enabled && shop?.adsense?.publisherId && (
+            <div className="mt-8 p-4 rounded-2xl border border-dashed border-slate-300 bg-white/70 text-center text-xs text-slate-400">
+              Sponsored Ad Space ({shop.adsense.publisherId})
+            </div>
+          )}
+        </main>
+      )}
+      <SiteFooter shop={shop} dark={darkMode} />
+
+      {cropModalSide && (cropModalSide === 'front' ? frontImgObj : backImgObj) && (
+        <InteractiveCropModal
+          img={cropModalSide === 'front' ? frontImgObj : backImgObj}
+          initialCrop={(cropModalSide === 'front' ? frontOpts : backOpts).crop}
+          onResetAi={() => {
+            const imgRef = cropModalSide === 'front' ? frontImgObj : backImgObj;
+            return autoDetectCardBounds(imgRef, { side: cropModalSide, cardPreset });
+          }}
+          onApply={(newCrop) => {
+            const setter = cropModalSide === 'front' ? setFrontOpts : setBackOpts;
+            setter((o) => ({
+              ...o,
+              crop: newCrop,
+              trim: { t: 0, b: 0, l: 0, r: 0 },
+            }));
+            setCropModalSide(null);
+          }}
+          onClose={() => setCropModalSide(null)}
+        />
+      )}
+    </div>
+  );
+}

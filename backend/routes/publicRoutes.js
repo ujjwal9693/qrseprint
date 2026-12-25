@@ -1,0 +1,470 @@
+const express = require('express');
+const fs = require('fs');
+const path = require('path');
+const QRCode = require('qrcode');
+const ShopSettings = require('../models/ShopSettings');
+const PrintJob = require('../models/PrintJob');
+const Coupon = require('../models/Coupon');
+const { upload } = require('../middleware/upload');
+const { uploadToStorage, getSignedFileUrl } = require('../utils/cloudinaryStorage');
+const { uploadDir } = require('../middleware/upload');
+const { sendNewOrderTelegram } = require('../utils/telegramNotifier');
+
+const router = express.Router();
+
+function sanitizePublicSettings(doc, pendingCount = 0) {
+  return {
+    shopCode: doc.shopCode,
+    shopName: doc.shopName,
+    proprietorName: doc.proprietorName,
+    tagline: doc.tagline,
+    address: doc.address,
+    phone: doc.phone,
+    email: doc.email,
+    whatsappNumber: doc.whatsappNumber,
+    gstNumber: doc.gstNumber,
+    socialLinks: doc.socialLinks,
+    footerCredit: doc.footerCredit,
+    adsense: doc.adsense,
+    announcement: doc.announcement,
+    isOpen: doc.isOpen,
+    openHours: doc.openHours,
+    closedMessage: doc.closedMessage,
+    theme: doc.theme,
+    pricing: doc.pricing,
+    features: doc.features,
+    queueStats: {
+      pendingCount,
+      estimatedWaitMinutes: Math.max(1, pendingCount * 2),
+    },
+    paymentGateway: {
+      cashEnabled: doc.paymentGateway?.cashEnabled ?? true,
+      onlineEnabled: doc.paymentGateway?.onlineEnabled ?? false,
+      provider: doc.paymentGateway?.provider || 'razorpay',
+      merchantName: doc.paymentGateway?.merchantName || doc.shopName,
+      onlineComingSoonMessage: doc.paymentGateway?.onlineComingSoonMessage,
+    },
+  };
+}
+
+async function generateTokenNumber() {
+  const count = await PrintJob.countDocuments();
+  const num = 101 + count;
+  return `QR-${num}`;
+}
+
+function calculateJobPrice({ settings, printType, colorMode, pageCount, copies, addOns }) {
+  const p = settings.pricing;
+  let basePerCopy = 0;
+
+  if (printType === 'id_card') {
+    basePerCopy = colorMode === 'color' ? p.idCardSheetColor : p.idCardSheetBw;
+  } else {
+    const perPage = colorMode === 'color' ? p.colorPerPage : p.bwPerPage;
+    basePerCopy = perPage * Math.max(1, pageCount);
+  }
+
+  let subtotal = basePerCopy * Math.max(1, copies);
+
+  if (addOns?.lamination && settings.features?.enableLamination) {
+    subtotal += p.laminationFee * Math.max(1, copies);
+  }
+  if (addOns?.binding && settings.features?.enableBinding) {
+    subtotal += p.spiralBindingFee;
+  }
+  if (addOns?.urgent && settings.features?.enableUrgentQueue) {
+    subtotal += p.urgentPriorityFee;
+  }
+
+  return Math.round(subtotal);
+}
+
+// Get public shop configuration & pricing
+router.get(['/shop', '/shop/:shopCode'], async (req, res) => {
+  try {
+    const query = req.params.shopCode ? { shopCode: req.params.shopCode } : {};
+    const settings = await ShopSettings.findOne(query);
+    if (!settings) {
+      return res.status(404).json({ error: 'Shop not found' });
+    }
+    const pendingCount = await PrintJob.countDocuments({ status: 'pending' });
+    res.json(sanitizePublicSettings(settings, pendingCount));
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to load shop settings' });
+  }
+});
+
+// Generate QR code image for the shop URL
+router.get(['/qr', '/qr/:shopCode'], async (req, res) => {
+  try {
+    const settings = await ShopSettings.findOne(
+      req.params.shopCode ? { shopCode: req.params.shopCode } : {}
+    );
+    const code = settings?.shopCode || 'QRPRINT01';
+    const frontendBase = req.query.baseUrl || process.env.FRONTEND_URL || 'http://localhost:5173';
+    const targetUrl = `${frontendBase.replace(/\/$/, '')}/s/${code}`;
+    const qrDataUrl = await QRCode.toDataURL(targetUrl, {
+      width: 400,
+      margin: 2,
+      color: { dark: '#1e1b4b', light: '#ffffff' },
+    });
+    res.json({ shopCode: code, targetUrl, qrDataUrl });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to generate QR code' });
+  }
+});
+
+// Validate coupon code
+router.post('/coupons/validate', async (req, res) => {
+  try {
+    const { code, orderAmount } = req.body;
+    if (!code) return res.status(400).json({ error: 'Coupon code is required' });
+
+    const coupon = await Coupon.findOne({ code: code.toUpperCase().trim(), active: true });
+    if (!coupon) {
+      return res.status(404).json({ error: 'Invalid or expired coupon code' });
+    }
+    if (orderAmount < coupon.minOrderAmount) {
+      return res
+        .status(400)
+        .json({ error: `Minimum order amount ₹${coupon.minOrderAmount} required for this coupon` });
+    }
+
+    const rawDiscount = Math.round((orderAmount * coupon.discountPercent) / 100);
+    const discountAmount = Math.min(rawDiscount, coupon.maxDiscount);
+    res.json({
+      code: coupon.code,
+      discountPercent: coupon.discountPercent,
+      discountAmount,
+    });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to validate coupon' });
+  }
+});
+
+// Create a new print job
+router.post(
+  '/jobs',
+  upload.fields([
+    { name: 'files', maxCount: 6 },
+    { name: 'composedA4', maxCount: 1 },
+  ]),
+  async (req, res) => {
+    try {
+      const settings = await ShopSettings.findOne(
+        req.body.shopCode ? { shopCode: req.body.shopCode } : {}
+      );
+      if (!settings) {
+        return res.status(404).json({ error: 'Shop not found' });
+      }
+      if (!settings.isOpen) {
+        return res.status(403).json({ error: settings.closedMessage || 'Shop is currently closed' });
+      }
+
+      const uploadedFiles = [];
+      const rawFiles = req.files?.files || [];
+      for (let idx = 0; idx < rawFiles.length; idx++) {
+        const f = rawFiles[idx];
+        const stored = await uploadToStorage(f);
+        uploadedFiles.push({
+          originalName: f.originalname,
+          filename: f.filename,
+          mimeType: f.mimetype,
+          size: f.size,
+          url: stored.url,
+          publicId: stored.publicId,
+          storage: stored.storage,
+          role:
+            req.body.printType === 'id_card'
+              ? idx === 0
+                ? 'front'
+                : 'back'
+              : 'document',
+        });
+      }
+
+      let composedA4Url = '';
+      if (req.files?.composedA4?.[0]) {
+        const cFile = req.files.composedA4[0];
+        const storedA4 = await uploadToStorage(cFile);
+        composedA4Url = storedA4.url;
+        uploadedFiles.push({
+          originalName: cFile.originalname,
+          filename: cFile.filename,
+          mimeType: cFile.mimetype,
+          size: cFile.size,
+          url: composedA4Url,
+          publicId: storedA4.publicId,
+          storage: storedA4.storage,
+          role: 'a4_composed',
+        });
+      }
+
+      if (uploadedFiles.length === 0) {
+        return res.status(400).json({ error: 'Please upload at least one file to print' });
+      }
+
+      const printType = req.body.printType || 'pdf';
+      const colorMode = req.body.colorMode === 'color' ? 'color' : 'bw';
+      const copies = Math.max(1, parseInt(req.body.copies || '1', 10));
+      const pageCount = Math.max(1, parseInt(req.body.pageCount || '1', 10));
+      const addOns = {
+        lamination: req.body.lamination === 'true',
+        binding: req.body.binding === 'true',
+        urgent: req.body.urgent === 'true',
+      };
+
+      const subtotal = calculateJobPrice({
+        settings,
+        printType,
+        colorMode,
+        pageCount,
+        copies,
+        addOns,
+      });
+
+      let discountAmount = 0;
+      let appliedCoupon = '';
+      if (req.body.couponCode && settings.features?.allowCoupons) {
+        const coupon = await Coupon.findOne({
+          code: req.body.couponCode.toUpperCase().trim(),
+          active: true,
+        });
+        if (coupon && subtotal >= coupon.minOrderAmount) {
+          discountAmount = Math.min(
+            Math.round((subtotal * coupon.discountPercent) / 100),
+            coupon.maxDiscount
+          );
+          appliedCoupon = coupon.code;
+          coupon.usageCount += 1;
+          await coupon.save();
+        }
+      }
+
+      let bulkDiscountAmount = 0;
+      const totalPages = pageCount * copies;
+      if (
+        settings.pricing?.bulkDiscountMinPages > 0 &&
+        settings.pricing?.bulkDiscountPercent > 0 &&
+        totalPages >= settings.pricing.bulkDiscountMinPages
+      ) {
+        bulkDiscountAmount = Math.round((subtotal * settings.pricing.bulkDiscountPercent) / 100);
+      }
+
+      const totalAmount = Math.max(0, subtotal - discountAmount - bulkDiscountAmount);
+      const tokenNumber = await generateTokenNumber();
+
+      // Temporary Cash only if onlineEnabled is false
+      const requestedPay = req.body.paymentMethod === 'online' ? 'online' : 'cash';
+      const paymentMethod = settings.paymentGateway?.onlineEnabled ? requestedPay : 'cash';
+
+      const job = await PrintJob.create({
+        tokenNumber,
+        shopCode: settings.shopCode,
+        customerName: req.body.customerName || 'Walk-in Customer',
+        customerPhone: req.body.customerPhone || '',
+        notes: req.body.notes || '',
+        printType,
+        cardPreset: req.body.cardPreset || 'none',
+        colorMode,
+        copies,
+        pageCount,
+        pageRange: req.body.pageRange || 'all',
+        duplex: req.body.duplex === 'true',
+        addOns,
+        couponCode: appliedCoupon,
+        discountAmount,
+        bulkDiscountAmount,
+        totalAmount,
+        paymentMethod,
+        paymentStatus: 'pending',
+        status: 'pending',
+        files: uploadedFiles,
+        composedA4Url,
+      });
+
+      // Notify Admin Dashboard in real-time
+      const io = req.app.get('io');
+      if (io) {
+        io.to('admin_room').emit('new_print_job', job);
+      }
+
+      // Send formatted Telegram Bot alert (non-blocking)
+      sendNewOrderTelegram({ settings, job });
+
+      res.status(201).json(job);
+    } catch (err) {
+      console.error('Create job error:', err);
+      res.status(500).json({ error: err.message || 'Failed to submit print job' });
+    }
+  }
+);
+
+// Track job status by tokenNumber (with live queue position)
+router.get('/jobs/:tokenNumber', async (req, res) => {
+  try {
+    const job = await PrintJob.findOne({
+      tokenNumber: req.params.tokenNumber.toUpperCase().trim(),
+    }).lean();
+    if (!job) {
+      return res.status(404).json({ error: 'Print token not found' });
+    }
+    let queuePosition = 0;
+    if (job.status === 'pending') {
+      queuePosition = await PrintJob.countDocuments({
+        status: 'pending',
+        createdAt: { $lte: job.createdAt },
+      });
+    }
+    res.json({ ...job, queuePosition });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch print job status' });
+  }
+});
+
+// Submit customer rating & feedback
+router.post('/jobs/:tokenNumber/feedback', async (req, res) => {
+  try {
+    const { rating, feedbackText } = req.body;
+    const job = await PrintJob.findOne({
+      tokenNumber: req.params.tokenNumber.toUpperCase().trim(),
+    });
+    if (!job) return res.status(404).json({ error: 'Print token not found' });
+    job.rating = Math.min(5, Math.max(1, Number(rating) || 5));
+    job.feedbackText = feedbackText || '';
+    await job.save();
+    res.json(job);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to save feedback' });
+  }
+});
+
+const refCache = {};
+function getReferenceImageBase64(filename) {
+  if (refCache[filename] !== undefined) return refCache[filename];
+  try {
+    const refPath = path.join(__dirname, '..', 'assets', filename);
+    if (fs.existsSync(refPath)) {
+      refCache[filename] = fs.readFileSync(refPath).toString('base64');
+      return refCache[filename];
+    }
+  } catch (_) {}
+  refCache[filename] = '';
+  return '';
+}
+
+let geminiCooldownUntil = 0;
+
+// Optional Gemini Vision AI Auto-Crop & Reference-Matched Analyzer
+// Automatically falls back to local browser CV engine if API key is missing, times out, or hits rate limit (429).
+router.post('/ai-analyze-card', async (req, res) => {
+  try {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey || apiKey.includes('your_') || Date.now() < geminiCooldownUntil) {
+      return res.json({ aiAvailable: false, fallback: 'local' });
+    }
+    const { imageBase64, mimeType = 'image/jpeg', side = 'front', cardPreset = 'aadhaar' } = req.body;
+    if (!imageBase64) {
+      return res.status(400).json({ error: 'imageBase64 is required' });
+    }
+
+    const refFile =
+      cardPreset === 'aadhaar' && side === 'back'
+        ? 'reference-aadhaar-back.jpg'
+        : 'reference-cards.jpg';
+    const refBase64 = cardPreset !== 'custom' ? getReferenceImageBase64(refFile) : '';
+    const targetDesc =
+      cardPreset === 'pan'
+        ? 'PAN Card (sky-blue card with Income Tax Dept / Govt of India, photo, and QR code)'
+        : side === 'back'
+        ? 'Aadhaar Card BACK side (matching Image 1: Unique Identification Authority of India, address, large square QR code, 12-digit number, VID, and 1947/uidai footer)'
+        : 'Aadhaar Card FRONT side (Government of India tricolor, photo, 12-digit number, Mera Aadhaar Meri Pehchan)';
+
+    const prompt = refBase64
+      ? `Image 1 is the exact reference template for ${targetDesc}.
+Image 2 is the customer's uploaded photo (it may be tilted, rotated 90/180/270 degrees, or contain dashed scissor cut-lines / leftover fragments from another card).
+Match and locate ONLY the ${targetDesc} in Image 2 so it matches Image 1's exact framing.
+Strictly EXCLUDE dashed scissor cut-lines, outer margins, table background, or leftover slivers of any other card.
+Return ONLY valid JSON with keys: box ([ymin, xmin, ymax, xmax] normalized 0-1000 in Image 2), rotate (0, 90, 180, or 270 degrees clockwise needed to make the card upright), brightness (85-125, 100=normal), contrast (90-135, 100=normal).`
+      : `Locate ONLY the main ${cardPreset} (${side} side) card/document in this image, excluding background and cut-lines.
+Return ONLY valid JSON with keys: box ([ymin, xmin, ymax, xmax] normalized 0-1000), rotate (0, 90, 180, or 270), brightness (85-125, 100=normal), contrast (90-135, 100=normal).`;
+
+    const parts = [{ text: prompt }];
+    if (refBase64) {
+      parts.push({ inlineData: { mimeType: 'image/jpeg', data: refBase64 } });
+    }
+    parts.push({ inlineData: { mimeType, data: imageBase64 } });
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4500);
+
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: { responseMimeType: 'application/json' },
+        }),
+      }
+    );
+    clearTimeout(timeout);
+
+    if (response.status === 429 || response.status === 403) {
+      // Rate-limit / quota hit: pause Gemini calls for 10 mins and use instant local CV
+      geminiCooldownUntil = Date.now() + 10 * 60 * 1000;
+      return res.json({ aiAvailable: false, fallback: 'local' });
+    }
+
+    if (!response.ok) {
+      return res.json({ aiAvailable: false });
+    }
+
+    const data = await response.json();
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+    const parsed = JSON.parse(rawText);
+    res.json({ aiAvailable: true, ...parsed });
+  } catch (err) {
+    res.json({ aiAvailable: false });
+  }
+});
+
+// Secure file proxy (solves Cloudinary 401 PDF ACL errors & works for both local + cloud)
+router.get('/jobs/:jobId/file/:fileIdx', async (req, res) => {
+  try {
+    const job = await PrintJob.findById(req.params.jobId).lean();
+    if (!job) return res.status(404).json({ error: 'Job not found' });
+    const idx = parseInt(req.params.fileIdx, 10) || 0;
+    const fileDoc = job.files?.[idx];
+    if (!fileDoc) return res.status(404).json({ error: 'File not found' });
+
+    if (fileDoc.storage === 'cloudinary' && fileDoc.publicId) {
+      // Try public URL first, then signed Cloudinary download URL
+      const candidates = [fileDoc.url, getSignedFileUrl(fileDoc)].filter(Boolean);
+      for (const target of candidates) {
+        const resp = await fetch(target);
+        if (resp.ok) {
+          const buf = Buffer.from(await resp.arrayBuffer());
+          res.setHeader('Content-Type', fileDoc.mimeType || 'application/octet-stream');
+          res.setHeader('Content-Disposition', `inline; filename="${fileDoc.originalName || 'file'}"`);
+          return res.send(buf);
+        }
+      }
+      return res.status(502).json({ error: 'Unable to fetch file from Cloudinary' });
+    }
+
+    if (fileDoc.filename) {
+      const localPath = path.join(uploadDir, fileDoc.filename);
+      if (fs.existsSync(localPath)) {
+        return res.sendFile(localPath);
+      }
+    }
+    return res.status(404).json({ error: 'File expired or removed' });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to stream file' });
+  }
+});
+
+module.exports = router;

@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Environment variables (keep secrets out of GitHub!)
+.env
+backend/.env
+frontend/.env
+print-agent/.env
+
+# Build outputs & uploads
+frontend/dist/
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
