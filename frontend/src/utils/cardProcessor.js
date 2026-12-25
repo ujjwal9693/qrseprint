@@ -398,6 +398,18 @@ export function autoDetectCardBounds(img, options = {}) {
       const br = avgTopK(brList, false);
       const bl = avgTopK(blList, true);
 
+      // Add 2.5% outward safety margin so top/bottom text ("भारत सरकार", "MERA AADHAAR") is never clipped
+      const marginX = Math.round(((tr.x - tl.x) + (br.x - bl.x)) * 0.012);
+      const marginY = Math.round(((bl.y - tl.y) + (br.y - tr.y)) * 0.025);
+      tl.x = Math.max(0, tl.x - marginX);
+      tl.y = Math.max(0, tl.y - marginY);
+      tr.x = Math.min(img.width, tr.x + marginX);
+      tr.y = Math.max(0, tr.y - marginY);
+      br.x = Math.min(img.width, br.x + marginX);
+      br.y = Math.min(img.height, br.y + marginY);
+      bl.x = Math.max(0, bl.x - marginX);
+      bl.y = Math.min(img.height, bl.y + marginY);
+
       // Only apply perspective quad if the card is genuinely tilted/skewed AND quad is well-formed
       const tiltTop = Math.abs(tl.y - tr.y);
       const tiltLeft = Math.abs(tl.x - bl.x);
