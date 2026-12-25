@@ -467,4 +467,91 @@ router.get('/jobs/:jobId/file/:fileIdx', async (req, res) => {
   }
 });
 
+// Telegram Bot Webhook for 1-Tap Approve & Reject from Mobile Telegram
+router.post('/telegram/webhook', async (req, res) => {
+  try {
+    const cb = req.body?.callback_query;
+    if (!cb || !cb.data) return res.json({ ok: true });
+
+    const [action, jobId] = cb.data.split(':');
+    const settings = await ShopSettings.findOne();
+    const botToken = (settings?.telegram?.botToken || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const job = await PrintJob.findById(jobId);
+
+    if (!job) {
+      if (botToken) {
+        await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ callback_query_id: cb.id, text: 'Order not found' }),
+        }).catch(() => {});
+      }
+      return res.json({ ok: true });
+    }
+
+    const io = req.app.get('io');
+    let statusReply = '';
+
+    if (action === 'approve') {
+      const p = settings?.printer;
+      const printerUsed =
+        job.colorMode === 'color'
+          ? p?.colorPrinter || p?.selectedPrinter || 'Default System Printer'
+          : p?.bwPrinter || p?.selectedPrinter || 'Default System Printer';
+
+      job.status = 'approved';
+      job.approvedAt = new Date();
+      job.printerUsed = printerUsed;
+      await job.save();
+
+      if (io) {
+        io.emit(`job_update_${job.tokenNumber}`, job);
+        const composedIdx = job.files.findIndex((f) => f.role === 'a4_composed');
+        const primaryIdx = composedIdx >= 0 ? composedIdx : 0;
+        io.to('print_bridge_room').emit('print_bridge_dispatch', {
+          jobId: job._id,
+          tokenNumber: job.tokenNumber,
+          printerName: job.printerUsed,
+          copies: job.copies,
+          colorMode: job.colorMode,
+          proxyPath: `/api/public/jobs/${job._id}/file/${primaryIdx}`,
+          composedA4Url: job.composedA4Url,
+          files: job.files,
+        });
+      }
+      statusReply = `✅ Approved ${job.tokenNumber} & sent to ${printerUsed}`;
+    } else if (action === 'reject') {
+      job.status = 'rejected';
+      job.rejectionReason = 'Rejected via Mobile Telegram';
+      await job.save();
+      if (io) io.emit(`job_update_${job.tokenNumber}`, job);
+      statusReply = `❌ Rejected ${job.tokenNumber}`;
+    }
+
+    if (botToken && statusReply) {
+      await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callback_query_id: cb.id, text: statusReply }),
+      }).catch(() => {});
+
+      if (cb.message?.chat?.id && cb.message?.message_id) {
+        await fetch(`https://api.telegram.org/bot${botToken}/editMessageReplyMarkup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: cb.message.chat.id,
+            message_id: cb.message.message_id,
+            reply_markup: { inline_keyboard: [[{ text: statusReply, callback_data: 'noop' }]] },
+          }),
+        }).catch(() => {});
+      }
+    }
+
+    res.json({ ok: true });
+  } catch (err) {
+    res.json({ ok: true });
+  }
+});
+
 module.exports = router;

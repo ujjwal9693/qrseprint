@@ -13,20 +13,23 @@ function resolveTelegramCreds(settings) {
   return { enabled, botToken, chatId };
 }
 
-async function postTelegramMessage(botToken, chatId, htmlText) {
+async function postTelegramMessage(botToken, chatId, htmlText, replyMarkup = null) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4500);
   try {
+    const payload = {
+      chat_id: chatId,
+      text: htmlText,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+    };
+    if (replyMarkup) payload.reply_markup = replyMarkup;
+
     const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
-      body: JSON.stringify({
-        chat_id: chatId,
-        text: htmlText,
-        parse_mode: 'HTML',
-        disable_web_page_preview: true,
-      }),
+      body: JSON.stringify(payload),
     });
     clearTimeout(timer);
     const data = await resp.json().catch(() => ({}));
@@ -77,7 +80,19 @@ async function sendNewOrderTelegram({ settings, job }) {
       `👉 <a href="${frontendUrl}/admin">Open Admin Dashboard to Approve</a>`,
     ];
 
-    await postTelegramMessage(botToken, chatId, lines.join('\n'));
+    const inlineRows = [
+      [
+        { text: '✅ Approve & Print', callback_data: `approve:${job._id}` },
+        { text: '❌ Reject', callback_data: `reject:${job._id}` },
+      ],
+    ];
+    if (frontendUrl.startsWith('https://')) {
+      inlineRows.push([{ text: '📱 Open Mobile Admin', url: `${frontendUrl}/admin?token=${job.tokenNumber}` }]);
+    }
+
+    await postTelegramMessage(botToken, chatId, lines.join('\n'), {
+      inline_keyboard: inlineRows,
+    });
   } catch (err) {
     console.warn('Telegram notification skipped:', err.message);
   }

@@ -573,6 +573,29 @@ router.post('/telegram/test', requireAdmin, async (req, res) => {
   }
 });
 
+// Register Telegram Webhook for 1-Tap Approve/Reject buttons (requires HTTPS backend URL)
+router.post('/telegram/set-webhook', requireAdmin, async (req, res) => {
+  try {
+    const settings = await ShopSettings.findOne();
+    const botToken = (settings?.telegram?.botToken || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const backendUrl = (req.body.backendUrl || '').trim().replace(/\/$/, '');
+    if (!botToken) return res.status(400).json({ error: 'Save your Telegram Bot Token first' });
+    if (!backendUrl.startsWith('https://')) {
+      return res.status(400).json({ error: 'HTTPS Render backend URL is required for Telegram webhook' });
+    }
+    const resp = await fetch(`https://api.telegram.org/bot${botToken}/setWebhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: `${backendUrl}/api/public/telegram/webhook` }),
+    });
+    const data = await resp.json();
+    if (!data.ok) return res.status(400).json({ error: data.description || 'Failed to set webhook' });
+    res.json({ ok: true, webhookUrl: `${backendUrl}/api/public/telegram/webhook` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Privacy cleanup: delete files of completed/rejected jobs older than X hours
 router.post('/cleanup-files', requireAdmin, async (req, res) => {
   try {
