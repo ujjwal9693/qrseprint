@@ -250,7 +250,7 @@ export default function CustomerPrintPage() {
 
       const optsObj = {
         crop: bounds,
-        quad: null,
+        quad: bounds.quad || null,
         rotate: aiRotate,
         detected: bounds.detected,
         trim: { t: 0, b: 0, l: 0, r: 0 },

@@ -356,19 +356,74 @@ export function autoDetectCardBounds(img, options = {}) {
     };
   }
 
-  const padX = Math.round(boxW * 0.015);
-  const padY = Math.round(boxH * 0.015);
+  const padX = Math.round(boxW * 0.01);
+  const padY = Math.round(boxH * 0.01);
 
   const rx = Math.max(0, Math.round(((minX - padX) / sampleW) * img.width));
   const ry = Math.max(0, Math.round(((minY - padY) / sampleH) * img.height));
   const rw = Math.min(img.width - rx, Math.round(((boxW + padX * 2) / sampleW) * img.width));
   const rh = Math.min(img.height - ry, Math.round(((boxH + padY * 2) / sampleH) * img.height));
 
+  // Estimate 4 extreme corners [TL, TR, BR, BL] inside [minX..maxX, minY..maxY]
+  // Uses top-5 extreme edge points per corner to ignore single-pixel noise
+  let autoQuad = null;
+  if (cardPreset !== 'custom' || true) {
+    const tlList = [];
+    const trList = [];
+    const brList = [];
+    const blList = [];
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        if (edgeMap[y * sampleW + x] > 55) {
+          tlList.push({ x, y, s: x + y });
+          trList.push({ x, y, s: x - y });
+          brList.push({ x, y, s: x + y });
+          blList.push({ x, y, s: x - y });
+        }
+      }
+    }
+    if (tlList.length > 40) {
+      const avgTopK = (arr, asc, k = 6) => {
+        arr.sort((a, b) => (asc ? a.s - b.s : b.s - a.s));
+        const slice = arr.slice(0, k);
+        const ax = slice.reduce((acc, p) => acc + p.x, 0) / slice.length;
+        const ay = slice.reduce((acc, p) => acc + p.y, 0) / slice.length;
+        return {
+          x: Math.max(0, Math.min(img.width, Math.round((ax / sampleW) * img.width))),
+          y: Math.max(0, Math.min(img.height, Math.round((ay / sampleH) * img.height))),
+        };
+      };
+      const tl = avgTopK(tlList, true);
+      const tr = avgTopK(trList, false);
+      const br = avgTopK(brList, false);
+      const bl = avgTopK(blList, true);
+
+      // Only apply perspective quad if the card is genuinely tilted/skewed AND quad is well-formed
+      const tiltTop = Math.abs(tl.y - tr.y);
+      const tiltLeft = Math.abs(tl.x - bl.x);
+      const topW = tr.x - tl.x;
+      const botW = br.x - bl.x;
+      const leftH = bl.y - tl.y;
+      const rightH = br.y - tr.y;
+
+      if (
+        (tiltTop > img.height * 0.012 || tiltLeft > img.width * 0.012) &&
+        topW > img.width * 0.25 &&
+        botW > img.width * 0.25 &&
+        leftH > img.height * 0.15 &&
+        rightH > img.height * 0.15
+      ) {
+        autoQuad = [tl, tr, br, bl];
+      }
+    }
+  }
+
   return {
     x: rx,
     y: ry,
     w: rw,
     h: rh,
+    quad: autoQuad,
     detected: true,
     autoRotate: detectAadhaarOrientation(minX, minY, maxX, maxY),
   };
