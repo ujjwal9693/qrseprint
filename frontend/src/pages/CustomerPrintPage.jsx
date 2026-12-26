@@ -85,12 +85,11 @@ export default function CustomerPrintPage() {
   const [backImgObj, setBackImgObj] = useState(null);
   const [rawFrontImgObj, setRawFrontImgObj] = useState(null);
   const [rawBackImgObj, setRawBackImgObj] = useState(null);
-  const [frontOpts, setFrontOpts] = useState({ crop: null, rotate: 0, detected: false, trim: { t: 0, b: 0, l: 0, r: 0 } });
-  const [backOpts, setBackOpts] = useState({ crop: null, rotate: 0, detected: false, trim: { t: 0, b: 0, l: 0, r: 0 } });
-  const [activeCropSide, setActiveCropSide] = useState(null);
+  const [frontOpts, setFrontOpts] = useState({ crop: null, rotate: 0, detected: false });
+  const [backOpts, setBackOpts] = useState({ crop: null, rotate: 0, detected: false });
   const [cropModalSide, setCropModalSide] = useState(null);
   const [layout, setLayout] = useState('side_by_side');
-  const [showCutMarks, setShowCutMarks] = useState(true);
+  const [showCutMarks] = useState(false);
   const [enhanceScan, setEnhanceScan] = useState(true);
   const [aiAnalyzing, setAiAnalyzing] = useState(false);
   const [composedA4, setComposedA4] = useState({ dataUrl: '', blob: null });
@@ -178,6 +177,15 @@ export default function CustomerPrintPage() {
       clearInterval(interval);
     };
   }, [submittedJob?.tokenNumber, submittedJob?.paymentMethod, submittedJob?.paymentStatus, requiresTxId, txRefInput]);
+
+  // Listen for live Shop Open/Close updates from Admin
+  useEffect(() => {
+    const socket = io(API_BASE);
+    socket.on('shop_settings_updated', (patch) => {
+      setShop((prev) => (prev ? { ...prev, ...patch } : prev));
+    });
+    return () => socket.disconnect();
+  }, []);
 
   // Listen for live job status updates once submitted
   useEffect(() => {
@@ -1131,24 +1139,10 @@ export default function CustomerPrintPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                if (rawFrontImgObj && rawFrontImgObj !== frontImgObj) {
-                                  const b = autoDetectCardBounds(rawFrontImgObj, { side: 'front', cardPreset });
-                                  setFrontImgObj(rawFrontImgObj);
-                                  setFrontOpts((o) => ({ ...o, crop: b, quad: b.quad || null, rotate: 0 }));
-                                }
-                                setCropModalSide('front');
-                              }}
+                              onClick={() => setCropModalSide('front')}
                               className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-indigo-600 text-white font-semibold"
                             >
                               <Crop className="w-3 h-3" /> Perspective / Crop
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setActiveCropSide(activeCropSide === 'front' ? null : 'front')}
-                              className="text-xs px-2 py-1 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold"
-                            >
-                              Trim %
                             </button>
                           </div>
                         )}
@@ -1188,24 +1182,10 @@ export default function CustomerPrintPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  if (rawBackImgObj && rawBackImgObj !== backImgObj) {
-                                    const b = autoDetectCardBounds(rawBackImgObj, { side: 'back', cardPreset });
-                                    setBackImgObj(rawBackImgObj);
-                                    setBackOpts((o) => ({ ...o, crop: b, quad: b.quad || null, rotate: 0 }));
-                                  }
-                                  setCropModalSide('back');
-                                }}
+                                onClick={() => setCropModalSide('back')}
                                 className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-indigo-600 text-white font-semibold"
                               >
                                 <Crop className="w-3 h-3" /> Perspective / Crop
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setActiveCropSide(activeCropSide === 'back' ? null : 'back')}
-                                className="text-xs px-2 py-1 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold"
-                              >
-                                Trim %
                               </button>
                             </div>
                           )}
@@ -1234,7 +1214,7 @@ export default function CustomerPrintPage() {
                       </div>
                     )}
 
-                    {/* Smart A4 Layout Controls */}
+                    {/* Smart A4 Layout & Brightness/Contrast Controls */}
                     {printType === 'id_card' && (frontImgObj || backImgObj) && (
                       <div className="space-y-3 pt-2 border-t border-slate-100 text-xs">
                         <div className="flex flex-wrap items-center gap-3">
@@ -1245,22 +1225,6 @@ export default function CustomerPrintPage() {
                           >
                             Layout: {layout === 'stacked' ? 'Top & Bottom' : 'Side by Side'}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setFlipH((v) => !v)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-800 hover:bg-slate-200 font-semibold"
-                          >
-                            <FlipHorizontal className="w-3.5 h-3.5" /> Flip
-                          </button>
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={showCutMarks}
-                              onChange={(e) => setShowCutMarks(e.target.checked)}
-                              className="accent-indigo-600"
-                            />
-                            <Scissors className="w-3.5 h-3.5 text-slate-500" /> Cut Marks
-                          </label>
                           <label className="inline-flex items-center gap-1.5 cursor-pointer">
                             <input
                               type="checkbox"
@@ -1271,61 +1235,6 @@ export default function CustomerPrintPage() {
                             <Sparkles className="w-3.5 h-3.5 text-indigo-500" /> AI Clarity Boost
                           </label>
                         </div>
-                        {/* Fine-tune Crop Trim Sliders */}
-                        {activeCropSide && (activeCropSide === 'front' ? frontImgObj : backImgObj) && (
-                          <div className="p-3 rounded-xl bg-indigo-50/60 border border-indigo-100 space-y-2">
-                            <div className="flex items-center justify-between">
-                              <span className="font-bold text-indigo-900 uppercase">
-                                Fine-Tune {activeCropSide} Crop Area
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const imgRef = activeCropSide === 'front' ? frontImgObj : backImgObj;
-                                  const setter = activeCropSide === 'front' ? setFrontOpts : setBackOpts;
-                                  setter((o) => ({
-                                    ...o,
-                                    crop: { x: 0, y: 0, w: imgRef.width, h: imgRef.height },
-                                    trim: { t: 0, b: 0, l: 0, r: 0 },
-                                  }));
-                                }}
-                                className="text-[11px] text-indigo-600 font-semibold hover:underline"
-                              >
-                                Use Full Image
-                              </button>
-                            </div>
-                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                              {[
-                                { k: 't', label: 'Trim Top' },
-                                { k: 'b', label: 'Trim Bottom' },
-                                { k: 'l', label: 'Trim Left' },
-                                { k: 'r', label: 'Trim Right' },
-                              ].map((edge) => {
-                                const currentOpts = activeCropSide === 'front' ? frontOpts : backOpts;
-                                const setter = activeCropSide === 'front' ? setFrontOpts : setBackOpts;
-                                const val = currentOpts.trim?.[edge.k] ?? 0;
-                                return (
-                                  <label key={edge.k} className="block">
-                                    <span className="text-[10px] text-slate-600">{edge.label} ({val}%)</span>
-                                    <input
-                                      type="range"
-                                      min="0"
-                                      max="40"
-                                      value={val}
-                                      onChange={(e) =>
-                                        setter((o) => ({
-                                          ...o,
-                                          trim: { ...(o.trim || { t: 0, b: 0, l: 0, r: 0 }), [edge.k]: Number(e.target.value) },
-                                        }))
-                                      }
-                                      className="w-full accent-indigo-600"
-                                    />
-                                  </label>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
 
                         <div className="grid grid-cols-2 gap-3">
                           <label className="block">
@@ -1756,8 +1665,19 @@ export default function CustomerPrintPage() {
       {cropModalSide && (cropModalSide === 'front' ? frontImgObj : backImgObj) && (
         <InteractiveCropModal
           img={cropModalSide === 'front' ? frontImgObj : backImgObj}
+          rawImg={cropModalSide === 'front' ? rawFrontImgObj : rawBackImgObj}
           initialCrop={(cropModalSide === 'front' ? frontOpts : backOpts).crop}
           initialQuad={(cropModalSide === 'front' ? frontOpts : backOpts).quad}
+          onUseOriginal={() => {
+            const raw = cropModalSide === 'front' ? rawFrontImgObj : rawBackImgObj;
+            if (!raw) return null;
+            const setterImg = cropModalSide === 'front' ? setFrontImgObj : setBackImgObj;
+            const setterOpts = cropModalSide === 'front' ? setFrontOpts : setBackOpts;
+            const fullBounds = { x: 0, y: 0, w: raw.width, h: raw.height, quad: null, detected: false };
+            setterImg(raw);
+            setterOpts((o) => ({ ...o, crop: fullBounds, quad: null, rotate: 0 }));
+            return fullBounds;
+          }}
           onResetAi={() => {
             const imgRef = cropModalSide === 'front' ? frontImgObj : backImgObj;
             return autoDetectCardBounds(imgRef, { side: cropModalSide, cardPreset });
@@ -1768,7 +1688,6 @@ export default function CustomerPrintPage() {
               ...o,
               crop: newCrop,
               quad: newCrop.quad || null,
-              trim: { t: 0, b: 0, l: 0, r: 0 },
             }));
             setCropModalSide(null);
           }}

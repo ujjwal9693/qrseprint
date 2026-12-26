@@ -14,7 +14,7 @@ const { fetchRecentFamPayPayments } = require('../utils/fampayVerifier');
 
 const router = express.Router();
 
-function sanitizePublicSettings(doc, pendingCount = 0) {
+function sanitizePublicSettings(doc, pendingCount = 0, activeCoupons = []) {
   return {
     shopCode: doc.shopCode,
     shopName: doc.shopName,
@@ -35,6 +35,7 @@ function sanitizePublicSettings(doc, pendingCount = 0) {
     theme: doc.theme,
     pricing: doc.pricing,
     features: doc.features,
+    activeCoupons,
     queueStats: {
       pendingCount,
       estimatedWaitMinutes: Math.max(1, pendingCount * 2),
@@ -143,8 +144,11 @@ router.get(['/shop', '/shop/:shopCode'], async (req, res) => {
     if (!settings) {
       return res.status(404).json({ error: 'Shop not found' });
     }
-    const pendingCount = await PrintJob.countDocuments({ status: 'pending' });
-    res.json(sanitizePublicSettings(settings, pendingCount));
+    const [pendingCount, activeCoupons] = await Promise.all([
+      PrintJob.countDocuments({ status: 'pending' }),
+      Coupon.find({ active: true }, 'code discountPercent maxDiscount minOrderAmount').lean(),
+    ]);
+    res.json(sanitizePublicSettings(settings, pendingCount, activeCoupons));
   } catch (err) {
     res.status(500).json({ error: 'Failed to load shop settings' });
   }

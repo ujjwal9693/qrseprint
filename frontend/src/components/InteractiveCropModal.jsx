@@ -8,8 +8,10 @@ import { Sparkles, Check, X, Move, Square } from 'lucide-react';
  */
 export default function InteractiveCropModal({
   img,
+  rawImg = null,
   initialCrop,
   initialQuad = null,
+  onUseOriginal = null,
   onApply,
   onResetAi,
   onClose,
@@ -281,24 +283,53 @@ export default function InteractiveCropModal({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <button
-            type="button"
-            onClick={() => {
-              const ai = onResetAi();
-              if (ai && img) {
-                setQuad(cropToQuad(ai));
-                setBox({
-                  x: ai.x / img.width,
-                  y: ai.y / img.height,
-                  w: ai.w / img.width,
-                  h: ai.h / img.height,
-                });
-              }
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-indigo-600" /> Reset to AI Auto-Crop
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const ai = onResetAi();
+                if (ai && img) {
+                  setQuad(cropToQuad(ai));
+                  setBox({
+                    x: ai.x / img.width,
+                    y: ai.y / img.height,
+                    w: ai.w / img.width,
+                    h: ai.h / img.height,
+                  });
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-indigo-600" /> Reset to AI Auto-Crop
+            </button>
+            {onUseOriginal && rawImg && (
+              <button
+                type="button"
+                onClick={() => {
+                  const origBounds = onUseOriginal();
+                  if (origBounds && rawImg) {
+                    setQuad(
+                      [
+                        { x: origBounds.x / rawImg.width, y: origBounds.y / rawImg.height },
+                        { x: (origBounds.x + origBounds.w) / rawImg.width, y: origBounds.y / rawImg.height },
+                        { x: (origBounds.x + origBounds.w) / rawImg.width, y: (origBounds.y + origBounds.h) / rawImg.height },
+                        { x: origBounds.x / rawImg.width, y: (origBounds.y + origBounds.h) / rawImg.height },
+                      ]
+                    );
+                    setBox({
+                      x: origBounds.x / rawImg.width,
+                      y: origBounds.y / rawImg.height,
+                      w: origBounds.w / rawImg.width,
+                      h: origBounds.h / rawImg.height,
+                    });
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold"
+              >
+                Crop from Original Image
+              </button>
+            )}
+          </div>
 
           <div className="flex gap-2">
             <button

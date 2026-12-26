@@ -568,6 +568,17 @@ export default function AdminDashboardPage() {
       </header>
 
       <main className="max-w-7xl w-full mx-auto px-4 py-6 flex-1">
+        {settings && !settings.isOpen && (
+          <div className="mb-4 p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-2">
+            <span>Shop is currently CLOSED — Customers cannot submit or confirm any print requests.</span>
+            <button
+              onClick={() => saveSettings({ isOpen: true })}
+              className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+            >
+              Re-Open Shop Now
+            </button>
+          </div>
+        )}
         {/* TAB 1: DASHBOARD & PRINT QUEUE */}
         {activeTab === 'dashboard' && (
           <div className="space-y-6">
@@ -2026,12 +2037,49 @@ export default function AdminDashboardPage() {
           onApply={async (newCrop) => {
             setSavingCrop(true);
             try {
+              const loadSideImg = (roleName) =>
+                new Promise((resolve) => {
+                  const idx = (previewJob.files || []).findIndex((f) => f.role === roleName);
+                  if (idx < 0) return resolve(null);
+                  const im = new Image();
+                  im.crossOrigin = 'anonymous';
+                  im.onload = () => resolve(im);
+                  im.onerror = () => resolve(null);
+                  im.src = getJobFileProxyUrl(previewJob, idx);
+                });
+
+              let frontImgToUse = null;
+              let backImgToUse = null;
+              let frontOptsToUse = {};
+              let backOptsToUse = {};
+
+              if (adminCropTarget.role === 'front') {
+                frontImgToUse = adminCropTarget.img;
+                frontOptsToUse = { crop: newCrop, quad: newCrop.quad || null };
+                backImgToUse = await loadSideImg('back');
+                if (backImgToUse) {
+                  const bCrop = autoDetectCardBounds(backImgToUse, { side: 'back', cardPreset: previewJob.cardPreset || 'aadhaar' });
+                  backOptsToUse = { crop: bCrop, quad: bCrop.quad || null };
+                }
+              } else {
+                backImgToUse = adminCropTarget.img;
+                backOptsToUse = { crop: newCrop, quad: newCrop.quad || null };
+                frontImgToUse = await loadSideImg('front');
+                if (frontImgToUse) {
+                  const fCrop = autoDetectCardBounds(frontImgToUse, { side: 'front', cardPreset: previewJob.cardPreset || 'aadhaar' });
+                  frontOptsToUse = { crop: fCrop, quad: fCrop.quad || null };
+                }
+              }
+
               const res = await composeA4Sheet({
                 printType: previewJob.printType || 'id_card',
                 cardPreset: previewJob.cardPreset || 'aadhaar',
-                frontImg: adminCropTarget.img,
-                frontOpts: { crop: newCrop, quad: newCrop.quad || null },
+                frontImg: frontImgToUse,
+                backImg: backImgToUse,
+                frontOpts: frontOptsToUse,
+                backOpts: backOptsToUse,
                 layout: 'side_by_side',
+                showCutMarks: false,
                 bwMode: previewJob.colorMode === 'bw',
               });
               const fd = new FormData();

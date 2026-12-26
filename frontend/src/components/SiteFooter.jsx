@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { MapPin, Phone, Mail, User, Globe, Share2, Heart } from 'lucide-react';
+import { MapPin, Phone, Mail, User, Globe, Share2, Heart, Tag } from 'lucide-react';
 
 export default function SiteFooter({ shop, dark = false }) {
   const devName = shop?.footerCredit?.developerName || 'EasyUVerse Shop';
@@ -102,6 +102,29 @@ export default function SiteFooter({ shop, dark = false }) {
             <li><Link to="/refund-policy" className="hover:text-indigo-500">Return & Refund Policy</Link></li>
             <li><Link to="/payment-info" className="hover:text-indigo-500">Payment Methods</Link></li>
           </ul>
+
+          {shop?.features?.allowCoupons !== false && shop?.activeCoupons?.length > 0 && (
+            <div className="pt-3 space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 flex items-center gap-1">
+                <Tag className="w-3.5 h-3.5" /> Available Offers
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {shop.activeCoupons.map((c) => (
+                  <span
+                    key={c.code}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-extrabold ${
+                      dark
+                        ? 'bg-emerald-950/60 border-emerald-700 text-emerald-300'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    }`}
+                    title={`Min order ₹${c.minOrderAmount}, Max discount ₹${c.maxDiscount}`}
+                  >
+                    {c.code} ({c.discountPercent}% OFF)
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
