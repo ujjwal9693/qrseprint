@@ -109,6 +109,9 @@ export default function CustomerPrintPage() {
         const endpoint = shopCode ? `/public/shop/${shopCode}` : '/public/shop';
         const { data } = await api.get(endpoint);
         setShop(data);
+        if (data?.shopName) {
+          document.title = data.tagline ? `${data.shopName} | ${data.tagline}` : data.shopName;
+        }
         if (data?.theme?.defaultLang) setLang(data.theme.defaultLang);
         if (data?.features?.enableIdCardPrint === false && data?.features?.enablePdfPrint) {
           setPrintType('pdf');

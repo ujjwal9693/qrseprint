@@ -100,6 +100,9 @@ export default function AdminDashboardPage() {
         api.get('/admin/storage-stats'),
       ]);
       setSettings(sRes.data);
+      if (sRes.data?.shopName) {
+        document.title = `Admin • ${sRes.data.shopName}`;
+      }
       setJobs(jRes.data);
       setAnalytics(aRes.data);
       setCoupons(cRes.data);
@@ -158,6 +161,9 @@ export default function AdminDashboardPage() {
       }
       const { data } = await api.put('/admin/settings', payload);
       setSettings(data);
+      if (data?.shopName) {
+        document.title = `Admin • ${data.shopName}`;
+      }
       setNewPassword('');
       showToast('Settings saved successfully!');
     } catch (err) {
