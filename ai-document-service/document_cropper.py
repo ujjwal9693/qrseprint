@@ -393,12 +393,76 @@ def split_card_by_vertical_borders(image: np.ndarray, side: str = "front") -> Op
     return image[ry1:ry2, rx1:rx2]
 
 
-def process_document_bytes(image_bytes: bytes, enhance: bool = True, side: str = "front") -> dict:
-    """Full AI pipeline: Border Sliver Split / YOLOv8-Seg -> Perspective Warp -> OSD -> CLAHE."""
+def detect_pan_card_quad(image: np.ndarray) -> Optional[np.ndarray]:
+    """
+    PAN Card specific detector: isolates the sky-blue/cyan PAN card + white QR
+    region so patterned green/dark/wooden backgrounds are completely ignored.
+    """
+    h, w = image.shape[:2]
+    target_w = 480.0
+    scale = target_w / max(1, w)
+    small = cv2.resize(image, (int(target_w), max(1, int(h * scale))))
+    sh, sw = small.shape[:2]
+
+    b, g, r = cv2.split(small)
+    b_i = b.astype(np.int16)
+    g_i = g.astype(np.int16)
+    r_i = r.astype(np.int16)
+
+    # Sky-blue / cyan PAN card pixels (excludes bright green cloth where G >> B)
+    pan_blue = (b_i > r_i + 10) & (b_i >= g_i - 18) & (b_i > 90)
+    # Include white/light-grey areas (like the QR box) only after closing with blue
+    mask = (pan_blue.astype(np.uint8)) * 255
+
+    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 25))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close, iterations=2)
+    k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_open, iterations=1)
+
+    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return None
+
+    largest = max(cnts, key=cv2.contourArea)
+    if cv2.contourArea(largest) < (sw * sh * 0.12):
+        return None
+
+    hull = cv2.convexHull(largest)
+    rect = cv2.minAreaRect(hull)
+    box = cv2.boxPoints(rect).astype("float32") / scale
+    return order_points(box)
+
+
+def process_document_bytes(
+    image_bytes: bytes, enhance: bool = True, side: str = "front", card_preset: str = "aadhaar"
+) -> dict:
+    """Full AI pipeline: PAN/Border Split / YOLOv8-Seg -> Perspective Warp -> OSD -> CLAHE."""
     np_arr = np.frombuffer(image_bytes, np.uint8)
     image = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
     if image is None:
         raise ValueError("Unable to decode uploaded image")
+
+    # PAN Card specific sky-blue + QR region detector
+    if card_preset == "pan":
+        pan_pts = detect_pan_card_quad(image)
+        if pan_pts is not None:
+            cropped = four_point_transform(image, pan_pts)
+            cropped, rotation_applied = correct_orientation(cropped)
+            cropped = deskew_by_text_lines(cropped, max_angle=10.0)
+            if enhance:
+                cropped = apply_clahe_enhance(cropped)
+            ok, encoded = cv2.imencode(".jpg", cropped, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
+            if not ok:
+                raise RuntimeError("Failed to encode cropped JPEG")
+            b64 = base64.b64encode(encoded.tobytes()).decode("utf-8")
+            out_h, out_w = cropped.shape[:2]
+            return {
+                "image_base64": b64,
+                "width": out_w,
+                "height": out_h,
+                "rotation_applied": rotation_applied,
+                "method": "pan-color-perspective",
+            }
 
     # Check first if this is a flat/e-Aadhaar cutout with a solid vertical border & leftover sliver
     split_crop = split_card_by_vertical_borders(image, side=side)

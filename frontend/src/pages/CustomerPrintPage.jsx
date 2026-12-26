@@ -229,6 +229,7 @@ export default function CustomerPrintPage() {
         aiForm.append('file', file);
         aiForm.append('enhance', 'true');
         aiForm.append('side', side);
+        aiForm.append('cardPreset', cardPreset);
         const { data: pyRes } = await api.post('/documents/crop', aiForm, {
           headers: { 'Content-Type': 'multipart/form-data' },
           timeout: 12000,

@@ -21,6 +21,7 @@ async function cropDocumentWithAI(req, res) {
 
     const enhance = req.body.enhance !== 'false';
     const side = req.body.side === 'back' ? 'back' : 'front';
+    const cardPreset = req.body.cardPreset || 'aadhaar';
     const form = new FormData();
     form.append('file', req.file.buffer, {
       filename: req.file.originalname || 'document.jpg',
@@ -28,6 +29,7 @@ async function cropDocumentWithAI(req, res) {
     });
     form.append('enhance', String(enhance));
     form.append('side', side);
+    form.append('card_preset', cardPreset);
 
     let aiResp;
     try {

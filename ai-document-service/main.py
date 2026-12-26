@@ -39,13 +39,14 @@ async def crop_document(
     file: UploadFile = File(...),
     enhance: bool = Form(True),
     side: str = Form("front"),
+    card_preset: str = Form("aadhaar"),
 ):
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="Empty file uploaded")
 
     try:
-        result = process_document_bytes(content, enhance=enhance, side=side)
+        result = process_document_bytes(content, enhance=enhance, side=side, card_preset=card_preset)
         return {
             "ok": True,
             "filename": file.filename,
