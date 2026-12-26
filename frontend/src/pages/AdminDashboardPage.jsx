@@ -301,6 +301,7 @@ export default function AdminDashboardPage() {
       `    $resp = Invoke-RestMethod -Uri "$Backend/api/admin/bridge/pending-jobs" -Method Get -Headers $Headers`,
       `    foreach ($job in $resp.jobs) {`,
       `      Write-Host ('Printing ' + $job.tokenNumber + ' -> ' + $job.printerName) -ForegroundColor Green`,
+      `      try { (New-Object -ComObject WScript.Network).SetDefaultPrinter($job.printerName) } catch {}`,
       `      $ext = if ($job.isPdf) { '.pdf' } else { '.png' }`,
       `      $tmp = Join-Path $env:TEMP ('qrprint-' + $job.tokenNumber + $ext)`,
       `      Invoke-WebRequest -Uri ($Backend + $job.proxyPath) -OutFile $tmp`,
@@ -829,6 +830,10 @@ export default function AdminDashboardPage() {
                               {job.copies} copy × {job.pageCount} pg
                               {job.addOns?.lamination ? ' + Lamination' : ''}
                               {job.addOns?.binding ? ' + Binding' : ''}
+                              {' • '}
+                              <span className="text-indigo-600 font-semibold">
+                                {job.printerUsed || resolvePrinterForJob(job)}
+                              </span>
                             </div>
                           </td>
                           <td className="p-3 font-bold">
