@@ -53,6 +53,31 @@ async function generateTokenNumber() {
   return `QR-${num}`;
 }
 
+function countPagesFromRange(rangeStr, totalPages = 1) {
+  const maxP = Math.max(1, Number(totalPages) || 1);
+  const raw = String(rangeStr || 'all').trim().toLowerCase();
+  if (!raw || raw === 'all') return maxP;
+  const pages = new Set();
+  for (const part of raw.split(',')) {
+    const token = part.trim();
+    if (!token) continue;
+    if (token.includes('-')) {
+      const [aStr, bStr] = token.split('-');
+      const a = parseInt(aStr, 10);
+      const b = parseInt(bStr, 10);
+      if (!Number.isNaN(a) && !Number.isNaN(b)) {
+        const start = Math.max(1, Math.min(a, b));
+        const end = Math.min(maxP, Math.max(a, b));
+        for (let p = start; p <= end; p++) pages.add(p);
+      }
+    } else {
+      const p = parseInt(token, 10);
+      if (!Number.isNaN(p) && p >= 1 && p <= maxP) pages.add(p);
+    }
+  }
+  return pages.size > 0 ? pages.size : maxP;
+}
+
 function calculateJobPrice({ settings, printType, colorMode, pageCount, copies, addOns }) {
   const p = settings.pricing;
   let basePerCopy = 0;
@@ -207,7 +232,10 @@ router.post(
       const printType = req.body.printType || 'pdf';
       const colorMode = req.body.colorMode === 'color' ? 'color' : 'bw';
       const copies = Math.max(1, parseInt(req.body.copies || '1', 10));
-      const pageCount = Math.max(1, parseInt(req.body.pageCount || '1', 10));
+      const totalPdfPages = Math.max(1, parseInt(req.body.pageCount || '1', 10));
+      const pageRange = req.body.pageRange || 'all';
+      const pageCount =
+        printType === 'pdf' ? countPagesFromRange(pageRange, totalPdfPages) : 1;
       const addOns = {
         lamination: req.body.lamination === 'true',
         binding: req.body.binding === 'true',
@@ -269,7 +297,7 @@ router.post(
         colorMode,
         copies,
         pageCount,
-        pageRange: req.body.pageRange || 'all',
+        pageRange,
         duplex: req.body.duplex === 'true',
         addOns,
         couponCode: appliedCoupon,

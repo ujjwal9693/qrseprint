@@ -25,6 +25,8 @@ import {
   History,
   FlipHorizontal,
   Crop,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import SiteFooter from '../components/SiteFooter';
 import InteractiveCropModal from '../components/InteractiveCropModal';
@@ -34,7 +36,7 @@ import {
   autoDetectCardBounds,
   composeA4Sheet,
 } from '../utils/cardProcessor';
-import { analyzePdfFile } from '../utils/pdfHelper';
+import { analyzePdfFile, renderPdfPage, parsePageRange } from '../utils/pdfHelper';
 import { translations } from '../utils/i18n';
 
 export default function CustomerPrintPage() {
@@ -70,6 +72,8 @@ export default function CustomerPrintPage() {
 
   // Files & AI Crop state
   const [pdfFile, setPdfFile] = useState(null);
+  const [pdfDocObj, setPdfDocObj] = useState(null);
+  const [pdfPreviewPage, setPdfPreviewPage] = useState(1);
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState('');
   const [frontFile, setFrontFile] = useState(null);
   const [backFile, setBackFile] = useState(null);
@@ -320,16 +324,33 @@ export default function CustomerPrintPage() {
   const handlePdfUpload = async (file) => {
     if (!file) return;
     setPdfFile(file);
+    setPdfPreviewPage(1);
+    setPageRange('all');
     if (file.type === 'application/pdf') {
       const info = await analyzePdfFile(file);
       setPageCount(info.pageCount);
+      setPdfDocObj(info.pdfDoc || null);
       setPdfPreviewUrl(info.previewUrl || '');
     } else {
-      // Single image in document mode
       setPageCount(1);
+      setPdfDocObj(null);
       setPdfPreviewUrl(URL.createObjectURL(file));
     }
   };
+
+  const handleChangePdfPage = async (nextPage) => {
+    if (!pdfDocObj) return;
+    const clamped = Math.max(1, Math.min(pageCount, nextPage));
+    setPdfPreviewPage(clamped);
+    const url = await renderPdfPage(pdfDocObj, clamped);
+    setPdfPreviewUrl(url);
+  };
+
+  const parsedRange =
+    printType === 'pdf'
+      ? parsePageRange(pageRange, pageCount)
+      : { count: 1, pages: new Set([1]) };
+  const effectivePdfPages = parsedRange.count;
 
   // Price calculation (mirrors backend)
   const calculateSubtotal = () => {
@@ -340,7 +361,7 @@ export default function CustomerPrintPage() {
       basePerCopy = colorMode === 'color' ? p.idCardSheetColor : p.idCardSheetBw;
     } else {
       const perPage = colorMode === 'color' ? p.colorPerPage : p.bwPerPage;
-      basePerCopy = perPage * Math.max(1, pageCount);
+      basePerCopy = perPage * Math.max(1, effectivePdfPages);
     }
     let total = basePerCopy * Math.max(1, copies);
     if (lamination && shop.features?.enableLamination) total += p.laminationFee * copies;
@@ -351,7 +372,7 @@ export default function CustomerPrintPage() {
 
   const subtotal = calculateSubtotal();
   const discount = appliedCoupon ? appliedCoupon.discountAmount : 0;
-  const totalPages = (printType === 'pdf' ? pageCount : 1) * Math.max(1, copies);
+  const totalPages = (printType === 'pdf' ? effectivePdfPages : 1) * Math.max(1, copies);
   const bulkDiscount =
     shop?.pricing?.bulkDiscountMinPages > 0 &&
     shop?.pricing?.bulkDiscountPercent > 0 &&
@@ -753,17 +774,20 @@ export default function CustomerPrintPage() {
 
                     {pdfFile && (
                       <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
-                          <div className="font-semibold text-slate-700">Detected Pages: {pageCount}</div>
-                          <label className="block text-slate-500 mt-2">Page Range (e.g. all or 1-3)</label>
+                        <div className={`p-3 rounded-xl border text-xs space-y-1.5 ${darkMode ? 'bg-slate-800/70 border-slate-700 text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                          <div className="flex items-center justify-between font-semibold">
+                            <span>Detected Pages: {pageCount}</span>
+                            <span className="text-indigo-500">Billing: {effectivePdfPages} pg</span>
+                          </div>
+                          <label className={`block mt-1 ${subTextCls}`}>Page Range (e.g. all or 1-3, 5)</label>
                           <input
                             type="text"
                             value={pageRange}
                             onChange={(e) => setPageRange(e.target.value)}
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-sm"
+                            className={`w-full px-2.5 py-1.5 rounded-lg border text-sm ${inputCls}`}
                           />
                         </div>
-                        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+                        <div className={`p-3 rounded-xl border flex items-center justify-between ${darkMode ? 'bg-slate-800/70 border-slate-700 text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-800'}`}>
                           <span className="text-sm font-medium">Double-Sided (Duplex)</span>
                           <input
                             type="checkbox"
@@ -1086,12 +1110,12 @@ export default function CustomerPrintPage() {
                 {/* Copies & Add-ons */}
                 <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
                   <div className="flex items-center gap-3">
-                    <span className="text-sm font-semibold text-slate-700">{t.copies}:</span>
-                    <div className="flex items-center border border-slate-300 rounded-lg overflow-hidden">
+                    <span className={`text-sm font-semibold ${headingCls}`}>{t.copies}:</span>
+                    <div className={`flex items-center border rounded-lg overflow-hidden ${darkMode ? 'border-slate-700' : 'border-slate-300'}`}>
                       <button
                         type="button"
                         onClick={() => setCopies((c) => Math.max(1, c - 1))}
-                        className="px-3 py-1 bg-slate-100 hover:bg-slate-200 font-bold"
+                        className={`px-3 py-1 font-bold ${darkMode ? 'bg-slate-800 hover:bg-slate-700 text-slate-100' : 'bg-slate-100 hover:bg-slate-200'}`}
                       >
                         -
                       </button>
@@ -1099,7 +1123,7 @@ export default function CustomerPrintPage() {
                       <button
                         type="button"
                         onClick={() => setCopies((c) => Math.min(100, c + 1))}
-                        className="px-3 py-1 bg-slate-100 hover:bg-slate-200 font-bold"
+                        className={`px-3 py-1 font-bold ${darkMode ? 'bg-slate-800 hover:bg-slate-700 text-slate-100' : 'bg-slate-100 hover:bg-slate-200'}`}
                       >
                         +
                       </button>
@@ -1108,7 +1132,7 @@ export default function CustomerPrintPage() {
 
                   <div className="flex flex-wrap gap-3 text-xs">
                     {shop?.features?.enableLamination && (
-                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 cursor-pointer hover:bg-slate-50">
+                      <label className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border cursor-pointer ${darkMode ? 'border-slate-700 bg-slate-800/60 hover:bg-slate-800 text-slate-200' : 'border-slate-200 hover:bg-slate-50'}`}>
                         <input
                           type="checkbox"
                           checked={lamination}
@@ -1119,7 +1143,7 @@ export default function CustomerPrintPage() {
                       </label>
                     )}
                     {shop?.features?.enableBinding && printType === 'pdf' && (
-                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 cursor-pointer hover:bg-slate-50">
+                      <label className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border cursor-pointer ${darkMode ? 'border-slate-700 bg-slate-800/60 hover:bg-slate-800 text-slate-200' : 'border-slate-200 hover:bg-slate-50'}`}>
                         <input
                           type="checkbox"
                           checked={binding}
@@ -1130,7 +1154,7 @@ export default function CustomerPrintPage() {
                       </label>
                     )}
                     {shop?.features?.enableUrgentQueue && (
-                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50/50 cursor-pointer">
+                      <label className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border cursor-pointer ${darkMode ? 'border-amber-700/60 bg-amber-950/40 text-amber-300' : 'border-amber-200 bg-amber-50/50'}`}>
                         <input
                           type="checkbox"
                           checked={urgent}
@@ -1188,15 +1212,42 @@ export default function CustomerPrintPage() {
                 <div className={`rounded-xl p-4 flex items-center justify-center min-h-[280px] ${previewBgCls}`}>
                   {printType === 'pdf' ? (
                     pdfPreviewUrl ? (
-                      <div className="bg-white shadow-md rounded overflow-hidden max-w-[220px] border border-slate-200">
-                        <img
-                          src={pdfPreviewUrl}
-                          alt="PDF Preview"
-                          className={`w-full h-auto ${colorMode === 'bw' ? 'grayscale' : ''}`}
-                        />
-                        <div className="text-[11px] text-center py-1 bg-slate-50 text-slate-500">
-                          Page 1 of {pageCount}
+                      <div className="flex flex-col items-center gap-3 w-full">
+                        <div className="bg-white shadow-md rounded overflow-hidden max-w-[230px] border border-slate-200">
+                          <img
+                            src={pdfPreviewUrl}
+                            alt="PDF Preview"
+                            className={`w-full h-auto ${colorMode === 'bw' ? 'grayscale' : ''}`}
+                          />
+                          <div className="text-[11px] text-center py-1.5 px-2 bg-slate-50 text-slate-600 font-semibold flex items-center justify-center gap-1.5">
+                            <span>Page {pdfPreviewPage} of {pageCount}</span>
+                            {!parsedRange.pages.has(pdfPreviewPage) && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700">
+                                Skipped
+                              </span>
+                            )}
+                          </div>
                         </div>
+                        {pageCount > 1 && (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={pdfPreviewPage <= 1}
+                              onClick={() => handleChangePdfPage(pdfPreviewPage - 1)}
+                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-bold disabled:opacity-40 ${navBtnCls}`}
+                            >
+                              <ChevronLeft className="w-3.5 h-3.5" /> Back
+                            </button>
+                            <button
+                              type="button"
+                              disabled={pdfPreviewPage >= pageCount}
+                              onClick={() => handleChangePdfPage(pdfPreviewPage + 1)}
+                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-bold disabled:opacity-40 ${navBtnCls}`}
+                            >
+                              Next <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="text-center text-slate-400 text-sm">
