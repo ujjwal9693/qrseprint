@@ -81,7 +81,7 @@ export default function CustomerPrintPage() {
   const [backOpts, setBackOpts] = useState({ crop: null, rotate: 0, detected: false, trim: { t: 0, b: 0, l: 0, r: 0 } });
   const [activeCropSide, setActiveCropSide] = useState(null);
   const [cropModalSide, setCropModalSide] = useState(null);
-  const [layout, setLayout] = useState('stacked');
+  const [layout, setLayout] = useState('side_by_side');
   const [showCutMarks, setShowCutMarks] = useState(true);
   const [enhanceScan, setEnhanceScan] = useState(true);
   const [aiAnalyzing, setAiAnalyzing] = useState(false);

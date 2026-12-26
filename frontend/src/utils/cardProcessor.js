@@ -726,7 +726,7 @@ export async function composeA4Sheet({
   backImg,
   frontOpts = {},
   backOpts = {},
-  layout = 'stacked',
+  layout = 'side_by_side',
   showCutMarks = true,
   bwMode = false,
   enhanceScan = true,
