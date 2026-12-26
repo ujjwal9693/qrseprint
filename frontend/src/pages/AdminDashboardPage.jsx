@@ -274,70 +274,6 @@ export default function AdminDashboardPage() {
     a.click();
   };
 
-  const getShopConnectorPsScript = () => {
-    const backendUrl = API_BASE;
-    const bridgeKey = 'qrprint_bridge_key';
-    return [
-      `$Backend = '${backendUrl}'`,
-      `$Key = '${bridgeKey}'`,
-      `$Headers = @{ 'x-bridge-key' = $Key }`,
-      `Write-Host '=== QR Se Print - Shop PC Printer Connector ===' -ForegroundColor Cyan`,
-      `Write-Host "Connecting to: $Backend"`,
-      `function Register-Printers {`,
-      `  try {`,
-      `    $printers = @(Get-Printer | Select-Object -ExpandProperty Name)`,
-      `    if ($printers.Count -gt 0) {`,
-      `      $body = @{ printers = $printers } | ConvertTo-Json -Compress`,
-      `      Invoke-RestMethod -Uri "$Backend/api/admin/bridge/printers" -Method Post -Headers $Headers -Body $body -ContentType 'application/json' | Out-Null`,
-      `      Write-Host ('Synced Printers: ' + ($printers -join ', ')) -ForegroundColor Green`,
-      `    }`,
-      `  } catch { Write-Host ('Sync warning: ' + $_.Exception.Message) -ForegroundColor Yellow }`,
-      `}`,
-      `Register-Printers`,
-      `Write-Host 'Listening for approved print jobs (Keep this window open)...' -ForegroundColor Cyan`,
-      `$ticks = 0`,
-      `while ($true) {`,
-      `  try {`,
-      `    $resp = Invoke-RestMethod -Uri "$Backend/api/admin/bridge/pending-jobs" -Method Get -Headers $Headers`,
-      `    foreach ($job in $resp.jobs) {`,
-      `      Write-Host ('Printing ' + $job.tokenNumber + ' -> ' + $job.printerName) -ForegroundColor Green`,
-      `      try { (New-Object -ComObject WScript.Network).SetDefaultPrinter($job.printerName) } catch {}`,
-      `      $ext = if ($job.isPdf) { '.pdf' } else { '.png' }`,
-      `      $tmp = Join-Path $env:TEMP ('qrprint-' + $job.tokenNumber + $ext)`,
-      `      Invoke-WebRequest -Uri ($Backend + $job.proxyPath) -OutFile $tmp`,
-      `      for ($c = 0; $c -lt [Math]::Max(1, [int]$job.copies); $c++) {`,
-      `        if ($job.isPdf) {`,
-      `          Start-Process -FilePath $tmp -Verb Print -WindowStyle Hidden`,
-      `        } else {`,
-      `          Start-Process -FilePath 'mspaint.exe' -ArgumentList ('/pt "' + $tmp + '" "' + $job.printerName + '"') -Wait -WindowStyle Hidden`,
-      `        }`,
-      `      }`,
-      `      Invoke-RestMethod -Uri ("$Backend/api/admin/bridge/ack/" + $job._id) -Method Post -Headers $Headers | Out-Null`,
-      `    }`,
-      `  } catch {}`,
-      `  $ticks++`,
-      `  if ($ticks % 20 -eq 0) { Register-Printers }`,
-      `  Start-Sleep -Seconds 3`,
-      `}`,
-    ].join('\r\n');
-  };
-
-  const copyShopConnectorCommand = () => {
-    const ps = getShopConnectorPsScript().replace(/\r\n/g, '; ');
-    navigator.clipboard?.writeText(ps);
-    showToast('Copied! Open PowerShell on Shop PC, paste (Ctrl+V) and press Enter.');
-  };
-
-  const downloadShopConnectorBat = () => {
-    // Plain .ps1 file (avoids Windows Defender/SmartScreen Base64 .bat blocks)
-    const blob = new Blob([getShopConnectorPsScript()], { type: 'text/plain;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'qrseprint-shop-connector.ps1';
-    a.click();
-    showToast('Downloaded qrseprint-shop-connector.ps1! Right-click -> Run with PowerShell.');
-  };
-
   const downloadStyledQrPoster = () => {
     const qrCanvas = document.getElementById('shop-qr-canvas');
     if (!qrCanvas) return;
@@ -1247,20 +1183,13 @@ export default function AdminDashboardPage() {
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={copyShopConnectorCommand}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
+                  <a
+                    href="/QRSePrint-ShopConnector.exe"
+                    download="QRSePrint-ShopConnector.exe"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm"
                   >
-                    Copy PowerShell Command (Recommended)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={downloadShopConnectorBat}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Download .ps1 Script
-                  </button>
+                    <Download className="w-3.5 h-3.5" /> Download Shop Connector (.exe)
+                  </a>
                   {settings.printer?.bridgeConnected && (
                     <button
                       type="button"
@@ -1279,7 +1208,7 @@ export default function AdminDashboardPage() {
                   )}
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  <strong>No Access Denied / No Admin Needed:</strong> <code>Copy PowerShell Command</code> dabayein → Shop PC par <strong>Win + X → Terminal / PowerShell</strong> kholein → Paste (<code>Ctrl+V</code>) karke Enter dabayein!
+                  <strong>Silent Background App (No PowerShell / No Python):</strong> <code>QRSePrint-ShopConnector.exe</code> download karke double-click karein — ye bina kisi console window ke System Tray mein silently chalega aur aapke Shop PC ke saare printers auto-sync kar dega!
                 </p>
               </div>
 
