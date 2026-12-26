@@ -100,8 +100,8 @@ def extract_polygon_opencv_fallback(image: np.ndarray, card_preset: str = "aadha
     blurred = cv2.GaussianBlur(enhanced_gray, (5, 5), 0)
 
     # Strategy A: Sensitive Canny + closing to form solid card blob
-    edged_sensitive = cv2.Canny(blurred, 25, 90)
-    k_merge = cv2.getStructuringElement(cv2.MORPH_RECT, (13, 13))
+    edged_sensitive = cv2.Canny(blurred, 18, 75)
+    k_merge = cv2.getStructuringElement(cv2.MORPH_RECT, (19, 19))
     blob_canny = cv2.morphologyEx(edged_sensitive, cv2.MORPH_CLOSE, k_merge, iterations=2)
 
     # Strategy B: Sobel gradient magnitude + Otsu threshold + closing
@@ -145,12 +145,13 @@ def extract_polygon_opencv_fallback(image: np.ndarray, card_preset: str = "aadha
 
             ar = max(rw, rh) / max(1.0, min(rw, rh))
             # Prefer CR80 ID card aspect ratio (~1.586)
-            ar_score = 2.5 if (1.20 <= ar <= 2.05) else (1.0 if ar <= 2.6 else 0.3)
+            ar_score = 3.0 if (1.35 <= ar <= 1.82) else (1.8 if (1.18 <= ar <= 2.10) else 0.4)
             dist_center = np.hypot((cx / sw) - 0.5, (cy / sh) - 0.5)
             center_score = max(0.2, 1.6 - dist_center * 2.0)
 
-            # Weight edge_density strongly so dense ID cards on blank A4 pages win over the A4 page frame
-            density_boost = min(0.30, edge_density) * (0.25 + min(0.45, area_ratio))
+            # Cap edge_density at 0.09 so it filters out blank A4 sheets without letting
+            # a smaller inner text-only box beat the full laminated card!
+            density_boost = min(0.09, edge_density) * area_ratio
             score = density_boost * rectangularity * ar_score * center_score
             candidates.append((score, hull, rect))
 
@@ -158,8 +159,28 @@ def extract_polygon_opencv_fallback(image: np.ndarray, card_preset: str = "aadha
         return None
 
     candidates.sort(key=lambda item: item[0], reverse=True)
-    _, best_hull, _ = candidates[0]
-    return hull_to_four_corners(best_hull, scale)
+    _, best_hull, best_rect = candidates[0]
+    area = cv2.contourArea(best_hull)
+    (_, _), (rw, rh), _ = best_rect
+    rect_ratio = area / max(1.0, rw * rh)
+
+    # Use clean rotated minAreaRect whenever the blob isn't already a crisp rectangle
+    # so irregular text clusters never produce a skewed trapezoid.
+    if rect_ratio < 0.93:
+        box = cv2.boxPoints(best_rect).astype("float32") / scale
+        pts = order_points(box)
+        center = np.mean(pts, axis=0)
+        pts = center + (pts - center) * 1.12
+        pts[:, 0] = np.clip(pts[:, 0], 0, w - 1)
+        pts[:, 1] = np.clip(pts[:, 1], 0, h - 1)
+        return pts
+
+    pts = hull_to_four_corners(best_hull, scale)
+    center = np.mean(pts, axis=0)
+    pts = center + (pts - center) * 1.03
+    pts[:, 0] = np.clip(pts[:, 0], 0, w - 1)
+    pts[:, 1] = np.clip(pts[:, 1], 0, h - 1)
+    return pts
 
 
 def four_point_transform(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
@@ -202,6 +223,10 @@ def correct_orientation(image: np.ndarray) -> Tuple[np.ndarray, int]:
         rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         osd = pytesseract.image_to_osd(rgb, output_type=pytesseract.Output.DICT)
         angle = int(osd.get("rotate", 0))
+        conf = float(osd.get("orientation_conf", 0.0))
+        # Ignore low-confidence 180-degree flips on bilingual/QR ID cards
+        if angle == 180 and conf < 3.0:
+            return image, 0
         if angle == 90:
             return cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE), 90
         if angle == 180:
@@ -273,21 +298,21 @@ def tight_crop_deskewed(image: np.ndarray) -> np.ndarray:
     gx = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
     gy = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
     mag = gx + gy
-    # Ignore faint paper grain (< 75) so textured paper above/below cards is trimmed cleanly
-    mag[mag < 75] = 0
+    # Keep faint header/footer text edges (> 35) so top/bottom headers are never clipped
+    mag[mag < 35] = 0
 
     row_e = np.sum(mag, axis=1)
     col_e = np.sum(mag, axis=0)
-    r_thresh = max(1.0, float(row_e.max()) * 0.14)
-    c_thresh = max(1.0, float(col_e.max()) * 0.12)
+    r_thresh = max(1.0, float(row_e.max()) * 0.04)
+    c_thresh = max(1.0, float(col_e.max()) * 0.04)
 
     y_idx = np.where(row_e >= r_thresh)[0]
     x_idx = np.where(col_e >= c_thresh)[0]
     if len(y_idx) == 0 or len(x_idx) == 0:
         return image
 
-    pad_y = max(2, int((y_idx[-1] - y_idx[0]) * 0.025))
-    pad_x = max(2, int((x_idx[-1] - x_idx[0]) * 0.02))
+    pad_y = max(3, int((y_idx[-1] - y_idx[0]) * 0.035))
+    pad_x = max(3, int((x_idx[-1] - x_idx[0]) * 0.03))
 
     y1 = max(0, int((y_idx[0] - pad_y) / scale))
     y2 = min(h, int((y_idx[-1] + pad_y) / scale))
@@ -311,7 +336,8 @@ def extract_dense_card_from_sheet(image: np.ndarray, card_preset: str = "aadhaar
     h, w = image.shape[:2]
     gray_full = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     white_ratio = float(np.mean(gray_full > 210))
-    if white_ratio < 0.52 and h <= w * 1.15:
+    # Only run sheet-zoom when the image is still a tall sheet or overwhelmingly blank (>68% white)
+    if h <= w * 1.15 and white_ratio < 0.68:
         return image
 
     target_w = 640.0
@@ -521,8 +547,9 @@ def hull_to_four_corners(hull: np.ndarray, scale: float) -> np.ndarray:
 
 def detect_pan_card_quad(image: np.ndarray) -> Optional[np.ndarray]:
     """
-    PAN Card specific detector: isolates the sky-blue/cyan PAN card + white QR
-    region so patterned green/dark/wooden backgrounds are completely ignored.
+    PAN Card specific detector: locates the sky-blue/cyan PAN core and expands
+    to connected non-green card pixels (including the warm-tinted left photo/name
+    side and white QR region) so patterned green/dark/wooden backgrounds are excluded.
     """
     h, w = image.shape[:2]
     target_w = 480.0
@@ -535,25 +562,47 @@ def detect_pan_card_quad(image: np.ndarray) -> Optional[np.ndarray]:
     g_i = g.astype(np.int16)
     r_i = r.astype(np.int16)
 
-    # Sky-blue / cyan PAN card pixels (excludes bright green cloth where G >> B)
+    # 1. Sky-blue / cyan PAN card seed
     pan_blue = (b_i > r_i + 6) & (b_i >= g_i - 16) & (b_i > 82)
-    mask = (pan_blue.astype(np.uint8)) * 255
+    # 2. All non-green, sufficiently bright card pixels (captures left photo/header + QR + blue body)
+    not_green_bg = (g_i - np.maximum(r_i, b_i)) < 18
+    bright_enough = ((r_i + g_i + b_i) // 3) > 75
+    card_candidate = (not_green_bg & bright_enough) | pan_blue
 
-    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (21, 21))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close, iterations=2)
-    k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_open, iterations=1)
+    cand_mask = (card_candidate.astype(np.uint8)) * 255
+    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
+    cand_mask = cv2.morphologyEx(cand_mask, cv2.MORPH_CLOSE, k_close, iterations=1)
+    k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
+    cand_mask = cv2.morphologyEx(cand_mask, cv2.MORPH_OPEN, k_open, iterations=1)
 
-    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(cand_mask, connectivity=8)
+    best_label = -1
+    best_blue_overlap = 0
+    for lbl in range(1, num_labels):
+        area = int(stats[lbl, cv2.CC_STAT_AREA])
+        if area < sw * sh * 0.12:
+            continue
+        overlap = int(np.sum((labels == lbl) & pan_blue))
+        if overlap > best_blue_overlap:
+            best_blue_overlap = overlap
+            best_label = lbl
+
+    if best_label < 1 or best_blue_overlap < sw * sh * 0.04:
+        return None
+
+    selected = ((labels == best_label).astype(np.uint8)) * 255
+    cnts, _ = cv2.findContours(selected, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not cnts:
         return None
 
     largest = max(cnts, key=cv2.contourArea)
-    if cv2.contourArea(largest) < (sw * sh * 0.12):
-        return None
-
     hull = cv2.convexHull(largest)
-    return hull_to_four_corners(hull, scale)
+    pts = hull_to_four_corners(hull, scale)
+    center = np.mean(pts, axis=0)
+    pts = center + (pts - center) * 1.03
+    pts[:, 0] = np.clip(pts[:, 0], 0, w - 1)
+    pts[:, 1] = np.clip(pts[:, 1], 0, h - 1)
+    return pts
 
 
 def process_document_bytes(
@@ -572,15 +621,15 @@ def process_document_bytes(
             cropped = four_point_transform(image, pan_pts)
             cropped, rotation_applied = correct_orientation(cropped)
             cropped = deskew_by_text_lines(cropped, max_angle=10.0)
-            # Trim any remaining outer green/brown border rows/cols
+            # Trim any remaining outer green/brown border rows/cols gently
             b_c, g_c, r_c = cv2.split(cropped)
-            is_card_px = (b_c.astype(np.int16) >= g_c.astype(np.int16) - 18) | (
-                (r_c.astype(np.int16) > 170) & (g_c.astype(np.int16) > 170) & (b_c.astype(np.int16) > 170)
+            is_card_px = ((g_c.astype(np.int16) - np.maximum(r_c.astype(np.int16), b_c.astype(np.int16))) < 18) & (
+                ((r_c.astype(np.int16) + g_c.astype(np.int16) + b_c.astype(np.int16)) // 3) > 75
             )
             row_card_ratio = np.mean(is_card_px, axis=1)
             col_card_ratio = np.mean(is_card_px, axis=0)
-            valid_r = np.where(row_card_ratio > 0.55)[0]
-            valid_c = np.where(col_card_ratio > 0.55)[0]
+            valid_r = np.where(row_card_ratio > 0.35)[0]
+            valid_c = np.where(col_card_ratio > 0.35)[0]
             if len(valid_r) > cropped.shape[0] * 0.45 and len(valid_c) > cropped.shape[1] * 0.45:
                 cropped = cropped[valid_r[0] : valid_r[-1] + 1, valid_c[0] : valid_c[-1] + 1]
             if enhance:
