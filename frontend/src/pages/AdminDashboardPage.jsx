@@ -274,6 +274,69 @@ export default function AdminDashboardPage() {
     a.click();
   };
 
+  const downloadShopConnectorBat = () => {
+    const backendUrl = API_BASE;
+    const bridgeKey = 'qrprint_bridge_key';
+    const psScript = [
+      `$Backend = '${backendUrl}'`,
+      `$Key = '${bridgeKey}'`,
+      `$Headers = @{ 'x-bridge-key' = $Key }`,
+      `Write-Host '=== QR Se Print - Shop PC Printer Connector ===' -ForegroundColor Cyan`,
+      `Write-Host "Connecting to: $Backend"`,
+      `function Register-Printers {`,
+      `  try {`,
+      `    $printers = @(Get-Printer | Select-Object -ExpandProperty Name)`,
+      `    if ($printers.Count -gt 0) {`,
+      `      $body = @{ printers = $printers } | ConvertTo-Json -Compress`,
+      `      Invoke-RestMethod -Uri "$Backend/api/admin/bridge/printers" -Method Post -Headers $Headers -Body $body -ContentType 'application/json' | Out-Null`,
+      `      Write-Host ('Synced Printers: ' + ($printers -join ', ')) -ForegroundColor Green`,
+      `    }`,
+      `  } catch { Write-Host ('Sync warning: ' + $_.Exception.Message) -ForegroundColor Yellow }`,
+      `}`,
+      `Register-Printers`,
+      `Write-Host 'Listening for approved print jobs (Keep this window open)...' -ForegroundColor Cyan`,
+      `$ticks = 0`,
+      `while ($true) {`,
+      `  try {`,
+      `    $resp = Invoke-RestMethod -Uri "$Backend/api/admin/bridge/pending-jobs" -Method Get -Headers $Headers`,
+      `    foreach ($job in $resp.jobs) {`,
+      `      Write-Host ('Printing ' + $job.tokenNumber + ' -> ' + $job.printerName) -ForegroundColor Green`,
+      `      $ext = if ($job.isPdf) { '.pdf' } else { '.png' }`,
+      `      $tmp = Join-Path $env:TEMP ('qrprint-' + $job.tokenNumber + $ext)`,
+      `      Invoke-WebRequest -Uri ($Backend + $job.proxyPath) -OutFile $tmp`,
+      `      for ($c = 0; $c -lt [Math]::Max(1, [int]$job.copies); $c++) {`,
+      `        if ($job.isPdf) {`,
+      `          Start-Process -FilePath $tmp -Verb Print -WindowStyle Hidden`,
+      `        } else {`,
+      `          Start-Process -FilePath 'mspaint.exe' -ArgumentList ('/pt "' + $tmp + '" "' + $job.printerName + '"') -Wait -WindowStyle Hidden`,
+      `        }`,
+      `      }`,
+      `      Invoke-RestMethod -Uri ("$Backend/api/admin/bridge/ack/" + $job._id) -Method Post -Headers $Headers | Out-Null`,
+      `    }`,
+      `  } catch {}`,
+      `  $ticks++`,
+      `  if ($ticks % 20 -eq 0) { Register-Printers }`,
+      `  Start-Sleep -Seconds 3`,
+      `}`,
+    ].join('\r\n');
+
+    const encodedPs = btoa(unescape(encodeURIComponent(psScript)));
+    const batContent = [
+      '@echo off',
+      'title QR Se Print - Shop Printer Connector',
+      'echo Starting QR Se Print Shop Printer Connector (No Python/Node needed)...',
+      `powershell -NoProfile -ExecutionPolicy Bypass -Command "[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${encodedPs}')) | Invoke-Expression"`,
+      'pause',
+    ].join('\r\n');
+
+    const blob = new Blob([batContent], { type: 'application/bat' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'qrseprint-shop-connector.bat';
+    a.click();
+    showToast('Downloaded! Double-click qrseprint-shop-connector.bat on your Shop PC.');
+  };
+
   const downloadStyledQrPoster = () => {
     const qrCanvas = document.getElementById('shop-qr-canvas');
     if (!qrCanvas) return;
@@ -1171,11 +1234,41 @@ export default function AdminDashboardPage() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
               <h2 className="font-bold text-lg">Printer Selection & Configuration</h2>
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs flex items-center justify-between">
-                <span>Local Print Bridge Status:</span>
-                <span className={`font-bold ${settings.printer?.bridgeConnected ? 'text-emerald-600' : 'text-amber-600'}`}>
-                  {settings.printer?.bridgeConnected ? 'Connected (Silent OS Print Ready)' : 'Browser Print Mode (Click Approve to Print)'}
-                </span>
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>Local Print Bridge Status:</span>
+                  <span className={`font-bold ${settings.printer?.bridgeConnected ? 'text-emerald-600' : 'text-amber-600'}`}>
+                    {settings.printer?.bridgeConnected ? 'Connected (Silent OS Print Ready)' : 'Browser Print Mode (No Install Needed)'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={downloadShopConnectorBat}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download Shop PC Connector (.bat)
+                  </button>
+                  {settings.printer?.bridgeConnected && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.post('/admin/bridge/disconnect');
+                        setSettings({
+                          ...settings,
+                          printer: { ...settings.printer, bridgeConnected: false },
+                        });
+                        showToast('Switched to Browser Print Mode!');
+                      }}
+                      className="px-3 py-2 rounded-xl border border-slate-300 hover:bg-white text-xs font-bold"
+                    >
+                      Use Browser Print Instead
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  <strong>New Shop Laptop Setup:</strong> Bas <code>qrseprint-shop-connector.bat</code> download karke double-click karein (kuch bhi Python/Node install nahi karna padega) — us laptop ke saare printers yahan automatically aa jayenge!
+                </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

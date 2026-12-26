@@ -63,6 +63,7 @@ const printJobSchema = new mongoose.Schema(
     files: [fileSchema],
     composedA4Url: { type: String, default: '' },
     printerUsed: { type: String, default: '' },
+    bridgePrinted: { type: Boolean, default: false },
     approvedAt: { type: Date },
     completedAt: { type: Date },
     filesDeleted: { type: Boolean, default: false },

@@ -688,4 +688,68 @@ router.post('/bridge/printers', async (req, res) => {
   }
 });
 
+// Disconnect / Reset bridge so Admin can use Browser Print on any PC
+router.post('/bridge/disconnect', requireAdmin, async (req, res) => {
+  try {
+    const settings = await ShopSettings.findOne();
+    if (settings) {
+      settings.printer.bridgeConnected = false;
+      await settings.save();
+    }
+    res.json({ ok: true, bridgeConnected: false });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to disconnect bridge' });
+  }
+});
+
+// Poll pending approved jobs (for zero-install Windows PowerShell Connector)
+router.get('/bridge/pending-jobs', async (req, res) => {
+  try {
+    const bridgeKey = req.headers['x-bridge-key'];
+    const expectedKey = process.env.PRINT_BRIDGE_KEY || 'qrprint_bridge_key';
+    if (bridgeKey !== expectedKey) {
+      return res.status(401).json({ error: 'Invalid bridge key' });
+    }
+    const jobs = await PrintJob.find({
+      status: 'approved',
+      bridgePrinted: { $ne: true },
+    })
+      .sort({ approvedAt: 1 })
+      .limit(10)
+      .lean();
+
+    const formatted = jobs.map((j) => {
+      const composedIdx = (j.files || []).findIndex((f) => f.role === 'a4_composed');
+      const primaryIdx = composedIdx >= 0 ? composedIdx : 0;
+      const primaryFile = j.files?.[primaryIdx];
+      return {
+        _id: j._id,
+        tokenNumber: j.tokenNumber,
+        printerName: j.printerUsed,
+        copies: j.copies || 1,
+        isPdf: Boolean(primaryFile?.mimeType?.includes('pdf') || primaryFile?.url?.toLowerCase().endsWith('.pdf')),
+        proxyPath: `/api/public/jobs/${j._id}/file/${primaryIdx}`,
+      };
+    });
+    res.json({ jobs: formatted });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch pending bridge jobs' });
+  }
+});
+
+// Acknowledge a job printed by the Windows Connector
+router.post('/bridge/ack/:id', async (req, res) => {
+  try {
+    const bridgeKey = req.headers['x-bridge-key'];
+    const expectedKey = process.env.PRINT_BRIDGE_KEY || 'qrprint_bridge_key';
+    if (bridgeKey !== expectedKey) {
+      return res.status(401).json({ error: 'Invalid bridge key' });
+    }
+    await PrintJob.findByIdAndUpdate(req.params.id, { bridgePrinted: true });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to acknowledge job' });
+  }
+});
+
 module.exports = router;
