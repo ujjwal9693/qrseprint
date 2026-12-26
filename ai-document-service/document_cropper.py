@@ -81,41 +81,74 @@ def extract_polygon_from_mask(mask: np.ndarray, orig_w: int, orig_h: int) -> Opt
 
 def extract_polygon_opencv_fallback(image: np.ndarray) -> Optional[np.ndarray]:
     """
-    Robust OpenCV document boundary detector used when custom document_seg.pt
-    weights are not yet placed or YOLO finds no document mask.
+    Multi-strategy OpenCV document boundary detector:
+    Combines Canny + Adaptive Thresholding and scores candidate contours by
+    rectangularity, ID-card/document aspect ratio, and centrality so it ignores
+    outer tables, white sheets, and corner watermarks.
     """
     h, w = image.shape[:2]
     target_w = 640.0
     scale = target_w / max(1, w)
     small = cv2.resize(image, (int(target_w), max(1, int(h * scale))))
     sh, sw = small.shape[:2]
+    total_area = float(sw * sh)
 
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    edged = cv2.Canny(blurred, 40, 140)
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
-    closed = cv2.morphologyEx(edged, cv2.MORPH_CLOSE, kernel, iterations=2)
 
-    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
+    # Strategy A: Canny edges
+    edged = cv2.Canny(blurred, 35, 120)
+    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
+    closed_canny = cv2.morphologyEx(edged, cv2.MORPH_CLOSE, k_close, iterations=2)
+
+    # Strategy B: Adaptive threshold (great for laminated/shadowed cards on white paper)
+    adap = cv2.adaptiveThreshold(
+        blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 6
+    )
+    closed_adap = cv2.morphologyEx(adap, cv2.MORPH_CLOSE, k_close, iterations=2)
+
+    candidates = []
+    for binary in (closed_canny, closed_adap):
+        cnts, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for cnt in cnts:
+            area = cv2.contourArea(cnt)
+            area_ratio = area / total_area
+            if area_ratio < 0.06 or area_ratio > 0.85:
+                continue
+
+            rect = cv2.minAreaRect(cnt)
+            (cx, cy), (rw, rh), _ = rect
+            if rw < 20 or rh < 20:
+                continue
+
+            box_area = rw * rh
+            rectangularity = area / max(1.0, box_area)
+            if rectangularity < 0.55:
+                continue
+
+            ar = max(rw, rh) / max(1.0, min(rw, rh))
+            # Prefer CR80 ID card aspect ratio (~1.586) or A4 portrait (~1.414)
+            ar_score = 2.0 if (1.25 <= ar <= 1.95) else (1.2 if ar <= 2.4 else 0.5)
+            dist_center = np.hypot((cx / sw) - 0.5, (cy / sh) - 0.5)
+            center_score = max(0.2, 1.5 - dist_center * 2.0)
+
+            score = area_ratio * rectangularity * ar_score * center_score
+            candidates.append((score, cnt, rect))
+
+    if not candidates:
         return None
 
-    contours = sorted(contours, key=cv2.contourArea, reverse=True)
-    for cnt in contours[:5]:
-        area = cv2.contourArea(cnt)
-        if area < (sw * sh * 0.08):
-            continue
-        peri = cv2.arcLength(cnt, True)
-        approx = cv2.approxPolyDP(cnt, 0.02 * peri, True)
-        if len(approx) == 4:
-            pts = approx.reshape(4, 2).astype("float32") / scale
-            return order_points(pts)
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    _, best_cnt, best_rect = candidates[0]
 
-        rect = cv2.minAreaRect(cnt)
-        box = cv2.boxPoints(rect).astype("float32") / scale
-        return order_points(box)
+    peri = cv2.arcLength(best_cnt, True)
+    approx = cv2.approxPolyDP(best_cnt, 0.02 * peri, True)
+    if len(approx) == 4:
+        pts = approx.reshape(4, 2).astype("float32") / scale
+        return order_points(pts)
 
-    return None
+    box = cv2.boxPoints(best_rect).astype("float32") / scale
+    return order_points(box)
 
 
 def four_point_transform(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
@@ -191,7 +224,7 @@ def process_document_bytes(image_bytes: bytes, enhance: bool = True) -> dict:
     method = "opencv-fallback"
 
     model, is_custom = get_yolo_model()
-    if model is not None:
+    if model is not None and is_custom:
         try:
             results = model.predict(image, conf=0.5, verbose=False)
             if results and results[0].masks is not None and len(results[0].masks.data) > 0:
@@ -202,7 +235,7 @@ def process_document_bytes(image_bytes: bytes, enhance: bool = True) -> dict:
                 mask_tensor = results[0].masks.data[best_idx].cpu().numpy()
                 pts = extract_polygon_from_mask(mask_tensor > 0.5, orig_w, orig_h)
                 if pts is not None:
-                    method = "yolov8-custom-seg" if is_custom else "yolov8-seg"
+                    method = "yolov8-custom-seg"
         except Exception as exc:
             logger.warning("YOLO inference failed (%s), falling back to OpenCV.", exc)
 
