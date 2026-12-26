@@ -47,7 +47,7 @@ export default function CustomerPrintPage() {
   const { shopCode } = useParams();
   const [shop, setShop] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [lang, setLang] = useState('en');
+  const [lang, setLang] = useState('hi');
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem('qrprint_dark') === '1');
   const [recentTokens, setRecentTokens] = useState(() => {
     try {
@@ -94,6 +94,8 @@ export default function CustomerPrintPage() {
   const [enhanceScan, setEnhanceScan] = useState(true);
   const [aiAnalyzing, setAiAnalyzing] = useState(false);
   const [composedA4, setComposedA4] = useState({ dataUrl: '', blob: null });
+  const [savedSheets, setSavedSheets] = useState([]);
+  const [previewSheetIdx, setPreviewSheetIdx] = useState(0);
 
   // Customer & Payment
   const [customerName, setCustomerName] = useState('');
@@ -127,6 +129,7 @@ export default function CustomerPrintPage() {
           document.title = data.tagline ? `${data.shopName} | ${data.tagline}` : data.shopName;
         }
         if (data?.theme?.defaultLang) setLang(data.theme.defaultLang);
+        else setLang('hi');
         if (data?.features?.enableIdCardPrint === false && data?.features?.enablePdfPrint) {
           setPrintType('pdf');
         }
@@ -369,6 +372,8 @@ export default function CustomerPrintPage() {
         setBackOpts(optsObj);
       }
       setActiveCropSide(side);
+      // Open instant crop & preview popup right away so user sees what AI cropped and can save or adjust
+      setCropModalSide(side);
     } catch (err) {
       console.error('Image load error:', err);
     } finally {
@@ -407,19 +412,27 @@ export default function CustomerPrintPage() {
       : { count: 1, pages: new Set([1]) };
   const effectivePdfPages = parsedRange.count;
 
+  const activeSheetCount =
+    printType === 'id_card'
+      ? savedSheets.length + (frontFile || backFile || savedSheets.length === 0 ? 1 : 0)
+      : 1;
+
   // Price calculation (mirrors backend)
   const calculateSubtotal = () => {
     if (!shop?.pricing) return 0;
     const p = shop.pricing;
     let basePerCopy = 0;
     if (printType === 'id_card') {
-      basePerCopy = colorMode === 'color' ? p.idCardSheetColor : p.idCardSheetBw;
+      const sheetFee = colorMode === 'color' ? p.idCardSheetColor : p.idCardSheetBw;
+      basePerCopy = sheetFee * Math.max(1, activeSheetCount);
     } else {
       const perPage = colorMode === 'color' ? p.colorPerPage : p.bwPerPage;
       basePerCopy = perPage * Math.max(1, effectivePdfPages);
     }
     let total = basePerCopy * Math.max(1, copies);
-    if (lamination && shop.features?.enableLamination) total += p.laminationFee * copies;
+    if (lamination && shop.features?.enableLamination) {
+      total += p.laminationFee * copies * Math.max(1, activeSheetCount);
+    }
     if (binding && shop.features?.enableBinding) total += p.spiralBindingFee;
     if (urgent && shop.features?.enableUrgentQueue) total += p.urgentPriorityFee;
     return Math.round(total);
@@ -427,7 +440,7 @@ export default function CustomerPrintPage() {
 
   const subtotal = calculateSubtotal();
   const discount = appliedCoupon ? appliedCoupon.discountAmount : 0;
-  const totalPages = (printType === 'pdf' ? effectivePdfPages : 1) * Math.max(1, copies);
+  const totalPages = (printType === 'pdf' ? effectivePdfPages : activeSheetCount) * Math.max(1, copies);
   const bulkDiscount =
     shop?.pricing?.bulkDiscountMinPages > 0 &&
     shop?.pricing?.bulkDiscountPercent > 0 &&
@@ -487,15 +500,28 @@ export default function CustomerPrintPage() {
       }
       formData.append('files', pdfFile);
     } else {
-      if (!frontFile && !backFile) {
-        setSubmitError('Please upload at least the front image of your card/photo.');
+      if (!frontFile && !backFile && savedSheets.length === 0) {
+        setSubmitError('Please upload at least one card image.');
         return;
       }
-      if (frontFile) formData.append('files', frontFile);
-      if (backFile) formData.append('files', backFile);
-      if (composedA4.blob) {
-        formData.append('composedA4', composedA4.blob, 'a4-composed-print.png');
+      let sheetTotal = 0;
+      savedSheets.forEach((s, idx) => {
+        if (s.frontFile) formData.append('files', s.frontFile);
+        if (s.backFile) formData.append('files', s.backFile);
+        if (s.composedA4?.blob) {
+          formData.append('composedA4', s.composedA4.blob, `a4-sheet-${idx + 1}.png`);
+          sheetTotal++;
+        }
+      });
+      if (frontFile || backFile) {
+        if (frontFile) formData.append('files', frontFile);
+        if (backFile) formData.append('files', backFile);
+        if (composedA4.blob) {
+          formData.append('composedA4', composedA4.blob, `a4-sheet-${savedSheets.length + 1}.png`);
+          sheetTotal++;
+        }
       }
+      formData.append('sheetCount', String(Math.max(1, sheetTotal)));
     }
 
     setSubmitting(true);
@@ -760,64 +786,89 @@ export default function CustomerPrintPage() {
     );
   }
 
-  const toggleDark = () => {
-    const next = !darkMode;
-    setDarkMode(next);
-    localStorage.setItem('qrprint_dark', next ? '1' : '0');
-  };
-
+  const waPrimary = darkMode ? '#202C33' : '#075E54';
+  const waBg = darkMode ? 'bg-[#0B141A] text-slate-100' : 'bg-[#EFEAE2] text-slate-900';
   const cardCls = darkMode
-    ? 'bg-slate-900 border-slate-800 text-slate-100 shadow-lg shadow-black/20'
-    : 'bg-white border-slate-200 text-slate-900 shadow-sm';
+    ? 'bg-[#202C33] border-slate-700/70 text-slate-100 shadow-lg shadow-black/25'
+    : 'bg-white border-emerald-900/10 text-slate-900 shadow-sm';
   const headingCls = darkMode ? 'text-slate-100' : 'text-slate-800';
   const subTextCls = darkMode ? 'text-slate-400' : 'text-slate-500';
   const inputCls = darkMode
-    ? 'bg-slate-800 border-slate-700 text-slate-100 placeholder-slate-400'
+    ? 'bg-[#2A3942] border-slate-700 text-slate-100 placeholder-slate-400'
     : 'bg-white border-slate-300 text-slate-900';
   const optionIdleCls = darkMode
-    ? 'border-slate-700 bg-slate-800/60 text-slate-100 hover:border-slate-600'
-    : 'border-slate-200 bg-white text-slate-900 hover:border-slate-300';
+    ? 'border-slate-700 bg-[#2A3942]/70 text-slate-100 hover:border-emerald-500/60'
+    : 'border-slate-200 bg-white text-slate-900 hover:border-emerald-400';
   const optionActiveCls = darkMode
-    ? 'border-indigo-500 bg-indigo-950/60 text-white'
-    : 'border-indigo-600 bg-indigo-50/60 text-slate-900';
+    ? 'border-[#00A884] bg-[#00A884]/15 text-white'
+    : 'border-[#075E54] bg-emerald-50/70 text-slate-900';
   const uploadBoxCls = darkMode
-    ? 'border-slate-700 bg-slate-800/40 hover:border-indigo-500 text-slate-200'
-    : 'border-slate-300 bg-slate-50/60 hover:border-indigo-500 text-slate-700';
-  const previewBgCls = darkMode ? 'bg-slate-800/70 border border-slate-700' : 'bg-slate-100';
+    ? 'border-slate-600 bg-[#2A3942]/50 hover:border-[#00A884] text-slate-200'
+    : 'border-emerald-300 bg-emerald-50/30 hover:border-[#075E54] text-slate-700';
+  const previewBgCls = darkMode ? 'bg-[#111B21] border border-slate-800' : 'bg-[#E5DDD5]';
   const navBtnCls = darkMode
-    ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
-    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100';
+    ? 'border-white/15 bg-white/10 text-white hover:bg-white/20'
+    : 'border-white/25 bg-white/15 text-white hover:bg-white/25';
+
+  const handleAddAnotherSheet = () => {
+    if (!frontFile && !backFile) return;
+    const newSheet = {
+      id: Date.now(),
+      cardPreset,
+      frontFile,
+      backFile,
+      composedA4,
+    };
+    setSavedSheets((prev) => [...prev, newSheet]);
+    setFrontFile(null);
+    setBackFile(null);
+    setFrontImgObj(null);
+    setBackImgObj(null);
+    setRawFrontImgObj(null);
+    setRawBackImgObj(null);
+    setFrontOpts({ crop: null, rotate: 0, detected: false, trim: { t: 0, b: 0, l: 0, r: 0 } });
+    setBackOpts({ crop: null, rotate: 0, detected: false, trim: { t: 0, b: 0, l: 0, r: 0 } });
+    setComposedA4({ dataUrl: '', blob: null });
+    setActiveCropSide(null);
+    setPreviewSheetIdx(savedSheets.length + 1);
+  };
 
   return (
-    <div className={`min-h-screen flex flex-col ${darkMode ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
-      {/* Top Navbar */}
-      <header className={`sticky top-0 z-30 backdrop-blur border-b ${darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white/90 border-slate-200'}`}>
+    <div className={`min-h-screen flex flex-col ${waBg}`}>
+      {/* WhatsApp-Style Top Header */}
+      <header
+        className="sticky top-0 z-30 text-white shadow-md"
+        style={{ backgroundColor: waPrimary }}
+      >
         <div className="max-w-5xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-white font-bold shadow-sm shrink-0"
-              style={{ backgroundColor: primaryColor }}
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-white font-bold shadow-sm shrink-0 bg-[#25D366]"
             >
               <Printer className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
             <div className="min-w-0">
-              <h1 className="font-bold text-sm sm:text-lg truncate">{shop?.shopName || 'QR Se Print'}</h1>
-              <p className="text-[11px] sm:text-xs text-slate-500 truncate">{shop?.tagline}</p>
+              <h1 className="font-bold text-sm sm:text-lg truncate text-white">{shop?.shopName || 'QR Se Print'}</h1>
+              <p className="text-[11px] sm:text-xs text-emerald-100/90 truncate">{shop?.tagline}</p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <span
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${
-                shop?.isOpen ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
+                shop?.isOpen ? 'bg-[#25D366]/25 text-emerald-100' : 'bg-rose-500/30 text-rose-100'
               }`}
             >
-              <span className={`w-2 h-2 rounded-full ${shop?.isOpen ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+              <span className={`w-2 h-2 rounded-full ${shop?.isOpen ? 'bg-[#25D366]' : 'bg-rose-400'}`} />
               {shop?.isOpen ? t.openBadge : t.closedBadge}
             </span>
 
             <button
-              onClick={toggleDark}
+              onClick={() => {
+                const next = !darkMode;
+                setDarkMode(next);
+                localStorage.setItem('qrprint_dark', next ? '1' : '0');
+              }}
               className={`p-1.5 rounded-lg border text-xs transition ${navBtnCls}`}
               title="Toggle Dark Mode"
             >
@@ -1162,6 +1213,27 @@ export default function CustomerPrintPage() {
                       )}
                     </div>
 
+                    {/* Multi-Card Add-On Prompt */}
+                    {(frontImgObj || backImgObj) && (
+                      <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${darkMode ? 'bg-[#00A884]/10 border-[#00A884]/40' : 'bg-emerald-50 border-emerald-200'}`}>
+                        <div>
+                          <div className="font-bold">{t.addMoreAsk}</div>
+                          {savedSheets.length > 0 && (
+                            <div className="text-[11px] text-emerald-600 font-semibold">
+                              {savedSheets.length} {t.sheetLabel}(s) added • Now editing Sheet #{savedSheets.length + 1}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleAddAnotherSheet}
+                          className="px-3.5 py-2 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 font-extrabold text-xs shadow-sm"
+                        >
+                          {t.addMoreBtn}
+                        </button>
+                      </div>
+                    )}
+
                     {/* Smart A4 Layout Controls */}
                     {printType === 'id_card' && (frontImgObj || backImgObj) && (
                       <div className="space-y-3 pt-2 border-t border-slate-100 text-xs">
@@ -1446,7 +1518,7 @@ export default function CustomerPrintPage() {
                               type="button"
                               disabled={pdfPreviewPage <= 1}
                               onClick={() => handleChangePdfPage(pdfPreviewPage - 1)}
-                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-bold disabled:opacity-40 ${navBtnCls}`}
+                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-bold disabled:opacity-40 ${darkMode ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700' : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'}`}
                             >
                               <ChevronLeft className="w-3.5 h-3.5" /> Back
                             </button>
@@ -1454,7 +1526,7 @@ export default function CustomerPrintPage() {
                               type="button"
                               disabled={pdfPreviewPage >= pageCount}
                               onClick={() => handleChangePdfPage(pdfPreviewPage + 1)}
-                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-bold disabled:opacity-40 ${navBtnCls}`}
+                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-bold disabled:opacity-40 ${darkMode ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700' : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'}`}
                             >
                               Next <ChevronRight className="w-3.5 h-3.5" />
                             </button>
@@ -1467,9 +1539,51 @@ export default function CustomerPrintPage() {
                         Upload a PDF to preview
                       </div>
                     )
-                  ) : composedA4.dataUrl ? (
-                    <div className="bg-white shadow-lg rounded overflow-hidden max-w-[240px] border border-slate-200">
-                      <img src={composedA4.dataUrl} alt="A4 Composed Preview" className="w-full h-auto" />
+                  ) : (composedA4.dataUrl || savedSheets.length > 0) ? (
+                    <div className="flex flex-col items-center gap-3 w-full">
+                      {(() => {
+                        const allPreviews = [
+                          ...savedSheets.map((s, idx) => ({
+                            label: `Sheet ${idx + 1} (${s.cardPreset.toUpperCase()})`,
+                            url: s.composedA4?.dataUrl,
+                          })),
+                          ...(composedA4.dataUrl
+                            ? [{ label: `Sheet ${savedSheets.length + 1} (Current)`, url: composedA4.dataUrl }]
+                            : []),
+                        ];
+                        const safeIdx = Math.min(previewSheetIdx, Math.max(0, allPreviews.length - 1));
+                        const activeItem = allPreviews[safeIdx];
+                        return (
+                          <>
+                            <div className="bg-white shadow-lg rounded overflow-hidden max-w-[240px] border border-slate-200">
+                              <img src={activeItem?.url} alt="A4 Composed Preview" className="w-full h-auto" />
+                              {allPreviews.length > 1 && (
+                                <div className="text-[11px] text-center py-1 bg-slate-50 text-slate-700 font-bold">
+                                  {activeItem?.label} ({safeIdx + 1} of {allPreviews.length})
+                                </div>
+                              )}
+                            </div>
+                            {allPreviews.length > 1 && (
+                              <div className="flex flex-wrap justify-center gap-1.5">
+                                {allPreviews.map((p, idx) => (
+                                  <button
+                                    key={idx}
+                                    type="button"
+                                    onClick={() => setPreviewSheetIdx(idx)}
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                                      safeIdx === idx
+                                        ? 'bg-[#075E54] text-white border-[#075E54]'
+                                        : 'bg-white text-slate-700 border-slate-300'
+                                    }`}
+                                  >
+                                    Sheet {idx + 1}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   ) : (
                     <div className="text-center text-slate-400 text-sm">
@@ -1615,8 +1729,7 @@ export default function CustomerPrintPage() {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full py-3.5 rounded-xl text-white font-bold text-sm shadow-lg hover:opacity-95 transition disabled:opacity-60 flex items-center justify-center gap-2"
-                  style={{ backgroundColor: primaryColor }}
+                  className="w-full py-3.5 rounded-xl text-white font-bold text-sm shadow-lg hover:opacity-95 transition disabled:opacity-60 flex items-center justify-center gap-2 bg-[#075E54]"
                 >
                   <Printer className="w-4 h-4" />
                   {submitting ? t.submitting : `${t.sendPrintBtn} • ₹${finalTotal}`}

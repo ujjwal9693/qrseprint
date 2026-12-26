@@ -51,7 +51,7 @@ const shopSettingsSchema = new mongoose.Schema(
         default: 'Upload PDFs or ID Cards. AI auto-crops to exact Aadhaar size on A4.',
       },
       footerNote: { type: String, default: 'Files auto-deleted after printing for your privacy.' },
-      defaultLang: { type: String, enum: ['en', 'hi'], default: 'en' },
+      defaultLang: { type: String, enum: ['en', 'hi'], default: 'hi' },
     },
     pricing: {
       bwPerPage: { type: Number, default: 10 },

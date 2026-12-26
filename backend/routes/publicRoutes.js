@@ -2,6 +2,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const QRCode = require('qrcode');
+const { PDFDocument } = require('pdf-lib');
 const ShopSettings = require('../models/ShopSettings');
 const PrintJob = require('../models/PrintJob');
 const Coupon = require('../models/Coupon');
@@ -55,10 +56,12 @@ async function generateTokenNumber() {
   return `QR-${num}`;
 }
 
-function countPagesFromRange(rangeStr, totalPages = 1) {
+function getSelectedPageIndices(rangeStr, totalPages = 1) {
   const maxP = Math.max(1, Number(totalPages) || 1);
   const raw = String(rangeStr || 'all').trim().toLowerCase();
-  if (!raw || raw === 'all') return maxP;
+  if (!raw || raw === 'all') {
+    return Array.from({ length: maxP }, (_, i) => i);
+  }
   const pages = new Set();
   for (const part of raw.split(',')) {
     const token = part.trim();
@@ -70,14 +73,39 @@ function countPagesFromRange(rangeStr, totalPages = 1) {
       if (!Number.isNaN(a) && !Number.isNaN(b)) {
         const start = Math.max(1, Math.min(a, b));
         const end = Math.min(maxP, Math.max(a, b));
-        for (let p = start; p <= end; p++) pages.add(p);
+        for (let p = start; p <= end; p++) pages.add(p - 1);
       }
     } else {
       const p = parseInt(token, 10);
-      if (!Number.isNaN(p) && p >= 1 && p <= maxP) pages.add(p);
+      if (!Number.isNaN(p) && p >= 1 && p <= maxP) pages.add(p - 1);
     }
   }
-  return pages.size > 0 ? pages.size : maxP;
+  if (pages.size === 0) return Array.from({ length: maxP }, (_, i) => i);
+  return Array.from(pages).sort((a, b) => a - b);
+}
+
+function countPagesFromRange(rangeStr, totalPages = 1) {
+  return getSelectedPageIndices(rangeStr, totalPages).length;
+}
+
+async function trimPdfFileToRange(filePath, rangeStr) {
+  try {
+    const rawBytes = fs.readFileSync(filePath);
+    const srcDoc = await PDFDocument.load(rawBytes);
+    const total = srcDoc.getPageCount();
+    const indices = getSelectedPageIndices(rangeStr, total);
+    if (indices.length === total) return total;
+
+    const outDoc = await PDFDocument.create();
+    const copied = await outDoc.copyPages(srcDoc, indices);
+    copied.forEach((p) => outDoc.addPage(p));
+    const trimmedBytes = await outDoc.save();
+    fs.writeFileSync(filePath, Buffer.from(trimmedBytes));
+    return indices.length;
+  } catch (err) {
+    console.warn('PDF trim skipped:', err.message);
+    return null;
+  }
 }
 
 function calculateJobPrice({ settings, printType, colorMode, pageCount, copies, addOns }) {
@@ -85,7 +113,8 @@ function calculateJobPrice({ settings, printType, colorMode, pageCount, copies, 
   let basePerCopy = 0;
 
   if (printType === 'id_card') {
-    basePerCopy = colorMode === 'color' ? p.idCardSheetColor : p.idCardSheetBw;
+    const sheetFee = colorMode === 'color' ? p.idCardSheetColor : p.idCardSheetBw;
+    basePerCopy = sheetFee * Math.max(1, pageCount);
   } else {
     const perPage = colorMode === 'color' ? p.colorPerPage : p.bwPerPage;
     basePerCopy = perPage * Math.max(1, pageCount);
@@ -173,8 +202,8 @@ router.post('/coupons/validate', async (req, res) => {
 router.post(
   '/jobs',
   upload.fields([
-    { name: 'files', maxCount: 6 },
-    { name: 'composedA4', maxCount: 1 },
+    { name: 'files', maxCount: 12 },
+    { name: 'composedA4', maxCount: 10 },
   ]),
   async (req, res) => {
     try {
@@ -188,22 +217,30 @@ router.post(
         return res.status(403).json({ error: settings.closedMessage || 'Shop is currently closed' });
       }
 
+      const printType = req.body.printType || 'pdf';
+      const pageRange = req.body.pageRange || 'all';
+      let trimmedPdfPageCount = null;
+
       const uploadedFiles = [];
       const rawFiles = req.files?.files || [];
       for (let idx = 0; idx < rawFiles.length; idx++) {
         const f = rawFiles[idx];
+        // Trim PDF physically to user's selected pageRange so ONLY selected pages print!
+        if (printType === 'pdf' && f.mimetype === 'application/pdf') {
+          trimmedPdfPageCount = await trimPdfFileToRange(f.path, pageRange);
+        }
         const stored = await uploadToStorage(f);
         uploadedFiles.push({
           originalName: f.originalname,
           filename: f.filename,
           mimeType: f.mimetype,
-          size: f.size,
+          size: fs.existsSync(f.path) ? fs.statSync(f.path).size : f.size,
           url: stored.url,
           publicId: stored.publicId,
           storage: stored.storage,
           role:
-            req.body.printType === 'id_card'
-              ? idx === 0
+            printType === 'id_card'
+              ? idx % 2 === 0
                 ? 'front'
                 : 'back'
               : 'document',
@@ -211,16 +248,17 @@ router.post(
       }
 
       let composedA4Url = '';
-      if (req.files?.composedA4?.[0]) {
-        const cFile = req.files.composedA4[0];
+      const composedList = req.files?.composedA4 || [];
+      for (let cIdx = 0; cIdx < composedList.length; cIdx++) {
+        const cFile = composedList[cIdx];
         const storedA4 = await uploadToStorage(cFile);
-        composedA4Url = storedA4.url;
+        if (cIdx === 0) composedA4Url = storedA4.url;
         uploadedFiles.push({
           originalName: cFile.originalname,
           filename: cFile.filename,
           mimeType: cFile.mimetype,
           size: cFile.size,
-          url: composedA4Url,
+          url: storedA4.url,
           publicId: storedA4.publicId,
           storage: storedA4.storage,
           role: 'a4_composed',
@@ -231,13 +269,14 @@ router.post(
         return res.status(400).json({ error: 'Please upload at least one file to print' });
       }
 
-      const printType = req.body.printType || 'pdf';
       const colorMode = req.body.colorMode === 'color' ? 'color' : 'bw';
       const copies = Math.max(1, parseInt(req.body.copies || '1', 10));
       const totalPdfPages = Math.max(1, parseInt(req.body.pageCount || '1', 10));
-      const pageRange = req.body.pageRange || 'all';
+      const cardSheetsCount = Math.max(1, composedList.length || parseInt(req.body.sheetCount || '1', 10));
       const pageCount =
-        printType === 'pdf' ? countPagesFromRange(pageRange, totalPdfPages) : 1;
+        printType === 'pdf'
+          ? trimmedPdfPageCount || countPagesFromRange(pageRange, totalPdfPages)
+          : cardSheetsCount;
       const addOns = {
         lamination: req.body.lamination === 'true',
         binding: req.body.binding === 'true',

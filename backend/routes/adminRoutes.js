@@ -8,8 +8,8 @@ const PrintJob = require('../models/PrintJob');
 const Coupon = require('../models/Coupon');
 const AuditLog = require('../models/AuditLog');
 const { requireAdmin, JWT_SECRET } = require('../middleware/auth');
-const { uploadDir } = require('../middleware/upload');
-const { deleteFromStorage } = require('../utils/cloudinaryStorage');
+const { upload, uploadDir } = require('../middleware/upload');
+const { uploadToStorage, deleteFromStorage } = require('../utils/cloudinaryStorage');
 const { sendTestTelegram } = require('../utils/telegramNotifier');
 const { testFamPayImap } = require('../utils/fampayVerifier');
 
@@ -234,6 +234,49 @@ router.patch('/jobs/:id/approve', requireAdmin, async (req, res) => {
     res.json({ ...job.toObject(), bridgeConnected: Boolean(settings?.printer?.bridgeConnected) });
   } catch (err) {
     res.status(500).json({ error: 'Failed to approve job' });
+  }
+});
+
+// Update composed A4 sheet after Admin manual re-crop/edit
+router.put('/jobs/:id/update-composed', requireAdmin, upload.single('composedA4'), async (req, res) => {
+  try {
+    const job = await PrintJob.findById(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Job not found' });
+    if (!req.file) return res.status(400).json({ error: 'No updated image uploaded' });
+
+    const stored = await uploadToStorage(req.file);
+    const newDoc = {
+      originalName: req.file.originalname || 'admin-edited-a4.png',
+      filename: req.file.filename,
+      mimeType: req.file.mimetype,
+      size: req.file.size,
+      url: stored.url,
+      publicId: stored.publicId,
+      storage: stored.storage,
+      role: 'a4_composed',
+    };
+
+    const targetIdx = parseInt(req.body.sheetIndex || '0', 10);
+    const composedIndices = [];
+    job.files.forEach((f, idx) => {
+      if (f.role === 'a4_composed') composedIndices.push(idx);
+    });
+
+    if (composedIndices[targetIdx] !== undefined) {
+      const old = job.files[composedIndices[targetIdx]];
+      await deleteFromStorage(old);
+      job.files[composedIndices[targetIdx]] = newDoc;
+    } else {
+      job.files.push(newDoc);
+    }
+    if (targetIdx === 0 || !job.composedA4Url) {
+      job.composedA4Url = stored.url;
+    }
+    await job.save();
+    await logAction('JOB_EDITED', `Admin re-cropped/edited ${job.tokenNumber}`);
+    res.json(job);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to update composed sheet' });
   }
 });
 
@@ -718,19 +761,28 @@ router.get('/bridge/pending-jobs', async (req, res) => {
       .limit(10)
       .lean();
 
-    const formatted = jobs.map((j) => {
-      const composedIdx = (j.files || []).findIndex((f) => f.role === 'a4_composed');
-      const primaryIdx = composedIdx >= 0 ? composedIdx : 0;
-      const primaryFile = j.files?.[primaryIdx];
-      return {
-        _id: j._id,
-        tokenNumber: j.tokenNumber,
-        printerName: j.printerUsed,
-        copies: j.copies || 1,
-        isPdf: Boolean(primaryFile?.mimeType?.includes('pdf') || primaryFile?.url?.toLowerCase().endsWith('.pdf')),
-        proxyPath: `/api/public/jobs/${j._id}/file/${primaryIdx}`,
-      };
-    });
+    const formatted = [];
+    for (const j of jobs) {
+      const composedIndices = [];
+      (j.files || []).forEach((f, idx) => {
+        if (f.role === 'a4_composed') composedIndices.push(idx);
+      });
+      const indicesToPrint = composedIndices.length > 0 ? composedIndices : [0];
+      indicesToPrint.forEach((fileIdx, sheetNo) => {
+        const pf = j.files?.[fileIdx];
+        formatted.push({
+          _id: j._id,
+          tokenNumber:
+            indicesToPrint.length > 1 ? `${j.tokenNumber}-S${sheetNo + 1}` : j.tokenNumber,
+          printerName: j.printerUsed,
+          copies: j.copies || 1,
+          isPdf: Boolean(
+            pf?.mimeType?.includes('pdf') || pf?.url?.toLowerCase().endsWith('.pdf')
+          ),
+          proxyPath: `/api/public/jobs/${j._id}/file/${fileIdx}`,
+        });
+      });
+    }
     res.json({ jobs: formatted });
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch pending bridge jobs' });

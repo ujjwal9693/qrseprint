@@ -29,8 +29,11 @@ import {
   User,
   Lock,
   EyeOff,
+  Crop,
 } from 'lucide-react';
 import { QRCodeCanvas } from 'qrcode.react';
+import InteractiveCropModal from '../components/InteractiveCropModal';
+import { autoDetectCardBounds, composeA4Sheet } from '../utils/cardProcessor';
 import { api, API_BASE, resolveFileUrl } from '../utils/api';
 
 function playNotificationBeep() {
@@ -63,6 +66,8 @@ export default function AdminDashboardPage() {
   const [auditLogs, setAuditLogs] = useState([]);
   const [storageStats, setStorageStats] = useState(null);
   const [previewImgError, setPreviewImgError] = useState(false);
+  const [adminCropTarget, setAdminCropTarget] = useState(null); // { img, sideIdx, fileRole }
+  const [savingCrop, setSavingCrop] = useState(false);
   const [qrData, setQrData] = useState(null);
   const [previewJob, setPreviewJob] = useState(null);
   const [statusFilter, setStatusFilter] = useState('all');
@@ -1920,15 +1925,20 @@ export default function AdminDashboardPage() {
                   <p>This file was deleted for privacy or wiped on a server restart before Cloudinary was active.</p>
                 </div>
               ) : previewJob.composedA4Url ? (
-                <img
-                  src={getJobFileProxyUrl(
-                    previewJob,
-                    Math.max(0, previewJob.files?.findIndex((f) => f.role === 'a4_composed') ?? 0)
-                  )}
-                  alt="A4 Preview"
-                  onError={() => setPreviewImgError(true)}
-                  className="max-h-[420px] rounded shadow"
-                />
+                (previewJob.files || [])
+                  .map((f, idx) => ({ f, idx }))
+                  .filter(({ f }) => f.role === 'a4_composed')
+                  .map(({ idx }, sIdx) => (
+                    <div key={idx} className="w-full flex flex-col items-center gap-1">
+                      <img
+                        src={`${getJobFileProxyUrl(previewJob, idx)}?t=${Date.now()}`}
+                        alt={`A4 Preview ${sIdx + 1}`}
+                        onError={() => setPreviewImgError(true)}
+                        className="max-h-[420px] rounded shadow"
+                      />
+                      <span className="text-[10px] text-slate-500 font-semibold">Sheet {sIdx + 1}</span>
+                    </div>
+                  ))
               ) : (
                 previewJob.files?.map((f, i) =>
                   f.mimeType?.includes('pdf') ? (
@@ -1953,16 +1963,94 @@ export default function AdminDashboardPage() {
                 )
               )}
             </div>
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => triggerBrowserPrint(previewJob)}
-                className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold"
-              >
-                Print Now
-              </button>
+            <div className="flex flex-wrap justify-between items-center gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                {previewJob.printType !== 'pdf' &&
+                  (previewJob.files || [])
+                    .map((f, idx) => ({ f, idx }))
+                    .filter(({ f }) => f.role === 'front' || f.role === 'back')
+                    .map(({ f, idx }) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => {
+                          const im = new Image();
+                          im.crossOrigin = 'anonymous';
+                          im.onload = () => setAdminCropTarget({ img: im, fileIdx: idx, role: f.role });
+                          im.src = getJobFileProxyUrl(previewJob, idx);
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-bold"
+                      >
+                        <Crop className="w-3.5 h-3.5 text-indigo-600" /> Edit {f.role}
+                      </button>
+                    ))}
+              </div>
+              <div className="flex gap-2">
+                {previewJob.status === 'pending' && (
+                  <button
+                    onClick={() => {
+                      handleApproveJob(previewJob);
+                      setPreviewJob(null);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Approve &amp; Print
+                  </button>
+                )}
+                <button
+                  onClick={() => triggerBrowserPrint(previewJob)}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold"
+                >
+                  Browser Print
+                </button>
+              </div>
             </div>
           </div>
         </div>
+      )}
+
+      {adminCropTarget && previewJob && (
+        <InteractiveCropModal
+          img={adminCropTarget.img}
+          initialCrop={autoDetectCardBounds(adminCropTarget.img, {
+            side: adminCropTarget.role,
+            cardPreset: previewJob.cardPreset || 'aadhaar',
+          })}
+          onResetAi={() =>
+            autoDetectCardBounds(adminCropTarget.img, {
+              side: adminCropTarget.role,
+              cardPreset: previewJob.cardPreset || 'aadhaar',
+            })
+          }
+          onClose={() => setAdminCropTarget(null)}
+          onApply={async (newCrop) => {
+            setSavingCrop(true);
+            try {
+              const res = await composeA4Sheet({
+                printType: previewJob.printType || 'id_card',
+                cardPreset: previewJob.cardPreset || 'aadhaar',
+                frontImg: adminCropTarget.img,
+                frontOpts: { crop: newCrop, quad: newCrop.quad || null },
+                layout: 'side_by_side',
+                bwMode: previewJob.colorMode === 'bw',
+              });
+              const fd = new FormData();
+              fd.append('composedA4', res.blob, 'admin-edited-a4.png');
+              fd.append('sheetIndex', '0');
+              const { data } = await api.put(`/admin/jobs/${previewJob._id}/update-composed`, fd, {
+                headers: { 'Content-Type': 'multipart/form-data' },
+              });
+              setPreviewJob(data);
+              setJobs((prev) => prev.map((j) => (j._id === data._id ? data : j)));
+              showToast('Updated A4 sheet saved!');
+              setAdminCropTarget(null);
+            } catch (err) {
+              showToast('Failed to save edited crop');
+            } finally {
+              setSavingCrop(false);
+            }
+          }}
+        />
       )}
     </div>
   );
