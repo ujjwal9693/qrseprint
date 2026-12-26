@@ -127,24 +127,63 @@ export default function AdminDashboardPage() {
     loadAllData();
   }, [loadAllData]);
 
-  // Real-time Socket.io for incoming print jobs
+  // Real-time Socket.io + silent background sync for incoming print jobs & Telegram updates
   useEffect(() => {
     if (!token) return;
-    const socket = io(API_BASE);
-    socket.emit('join_admin');
+    const socket = io(API_BASE, { transports: ['websocket', 'polling'] });
+    const joinRoom = () => socket.emit('join_admin');
+    joinRoom();
+    socket.on('connect', joinRoom);
+
     socket.on('new_print_job', (job) => {
       playNotificationBeep();
       showToast(`New Print Request: ${job.tokenNumber} (${job.customerName})`);
-      setJobs((prev) => [job, ...prev]);
+      setJobs((prev) => (prev.some((j) => j._id === job._id) ? prev : [job, ...prev]));
       api.get('/admin/analytics').then((r) => setAnalytics(r.data)).catch(() => {});
     });
+
+    socket.on('job_updated', (job) => {
+      setJobs((prev) => {
+        const exists = prev.some((j) => j._id === job._id);
+        return exists ? prev.map((j) => (j._id === job._id ? job : j)) : [job, ...prev];
+      });
+      setPreviewJob((prev) => (prev && prev._id === job._id ? job : prev));
+      api.get('/admin/analytics').then((r) => setAnalytics(r.data)).catch(() => {});
+    });
+
+    socket.on('job_deleted', ({ _id }) => {
+      setJobs((prev) => prev.filter((j) => j._id !== _id));
+      setPreviewJob((prev) => (prev && prev._id === _id ? null : prev));
+      api.get('/admin/analytics').then((r) => setAnalytics(r.data)).catch(() => {});
+    });
+
     socket.on('payment_verified', (job) => {
       playNotificationBeep();
       showToast(`FamPay Verified: ${job.tokenNumber} (₹${job.totalAmount})`);
       setJobs((prev) => prev.map((j) => (j._id === job._id ? job : j)));
     });
-    return () => socket.disconnect();
-  }, [token]);
+
+    const silentSync = async () => {
+      try {
+        const [jRes, aRes] = await Promise.all([
+          api.get('/admin/jobs', { params: { status: statusFilter, search: searchQuery } }),
+          api.get('/admin/analytics'),
+        ]);
+        setJobs(jRes.data);
+        setAnalytics(aRes.data);
+      } catch (_) {}
+    };
+
+    const intervalId = setInterval(silentSync, 8000);
+    const onFocus = () => silentSync();
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
+      socket.disconnect();
+    };
+  }, [token, statusFilter, searchQuery]);
 
   const handleLogin = async (e) => {
     e.preventDefault();

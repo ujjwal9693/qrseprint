@@ -90,11 +90,36 @@ async function sendNewOrderTelegram({ settings, job }) {
       inlineRows.push([{ text: '📱 Open Mobile Admin', url: `${frontendUrl}/admin?token=${job.tokenNumber}` }]);
     }
 
-    await postTelegramMessage(botToken, chatId, lines.join('\n'), {
+    const sent = await postTelegramMessage(botToken, chatId, lines.join('\n'), {
       inline_keyboard: inlineRows,
     });
+    if (sent?.result?.message_id && typeof job.save === 'function') {
+      job.telegramChatId = String(sent.result.chat?.id || chatId);
+      job.telegramMessageId = sent.result.message_id;
+      await job.save().catch(() => {});
+    }
   } catch (err) {
     console.warn('Telegram notification skipped:', err.message);
+  }
+}
+
+async function syncTelegramOrderStatus({ settings, job, statusText }) {
+  try {
+    if (!job?.telegramChatId || !job?.telegramMessageId) return;
+    const { botToken } = resolveTelegramCreds(settings);
+    if (!botToken) return;
+
+    await fetch(`https://api.telegram.org/bot${botToken}/editMessageReplyMarkup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: job.telegramChatId,
+        message_id: job.telegramMessageId,
+        reply_markup: { inline_keyboard: [[{ text: statusText, callback_data: 'noop' }]] },
+      }),
+    });
+  } catch (err) {
+    console.warn('Telegram status sync skipped:', err.message);
   }
 }
 
@@ -107,4 +132,4 @@ async function sendTestTelegram({ botToken, chatId, shopName }) {
   return postTelegramMessage(botToken, chatId, text);
 }
 
-module.exports = { sendNewOrderTelegram, sendTestTelegram };
+module.exports = { sendNewOrderTelegram, sendTestTelegram, syncTelegramOrderStatus };

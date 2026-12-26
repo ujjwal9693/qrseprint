@@ -661,6 +661,9 @@ router.post('/telegram/webhook', async (req, res) => {
     if (!cb || !cb.data) return res.json({ ok: true });
 
     const [action, jobId] = cb.data.split(':');
+    if (action === 'noop' || !jobId) {
+      return res.json({ ok: true });
+    }
     const settings = await ShopSettings.findOne();
     const botToken = (settings?.telegram?.botToken || process.env.TELEGRAM_BOT_TOKEN || '').trim();
     const job = await PrintJob.findById(jobId);
@@ -672,6 +675,29 @@ router.post('/telegram/webhook', async (req, res) => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ callback_query_id: cb.id, text: 'Order not found' }),
         }).catch(() => {});
+      }
+      return res.json({ ok: true });
+    }
+
+    if ((action === 'approve' || action === 'reject') && job.status !== 'pending') {
+      const alreadyText = `Already ${job.status.toUpperCase()}${job.printerUsed ? ` (${job.printerUsed})` : ''}`;
+      if (botToken) {
+        await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ callback_query_id: cb.id, text: alreadyText }),
+        }).catch(() => {});
+        if (cb.message?.chat?.id && cb.message?.message_id) {
+          await fetch(`https://api.telegram.org/bot${botToken}/editMessageReplyMarkup`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: cb.message.chat.id,
+              message_id: cb.message.message_id,
+              reply_markup: { inline_keyboard: [[{ text: `ℹ️ ${alreadyText}`, callback_data: 'noop' }]] },
+            }),
+          }).catch(() => {});
+        }
       }
       return res.json({ ok: true });
     }
@@ -693,6 +719,7 @@ router.post('/telegram/webhook', async (req, res) => {
 
       if (io) {
         io.emit(`job_update_${job.tokenNumber}`, job);
+        io.to('admin_room').emit('job_updated', job);
         const composedIdx = job.files.findIndex((f) => f.role === 'a4_composed');
         const primaryIdx = composedIdx >= 0 ? composedIdx : 0;
         io.to('print_bridge_room').emit('print_bridge_dispatch', {
@@ -711,7 +738,10 @@ router.post('/telegram/webhook', async (req, res) => {
       job.status = 'rejected';
       job.rejectionReason = 'Rejected via Mobile Telegram';
       await job.save();
-      if (io) io.emit(`job_update_${job.tokenNumber}`, job);
+      if (io) {
+        io.emit(`job_update_${job.tokenNumber}`, job);
+        io.to('admin_room').emit('job_updated', job);
+      }
       statusReply = `❌ Rejected ${job.tokenNumber}`;
     }
 

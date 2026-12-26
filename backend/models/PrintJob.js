@@ -67,6 +67,8 @@ const printJobSchema = new mongoose.Schema(
     approvedAt: { type: Date },
     completedAt: { type: Date },
     filesDeleted: { type: Boolean, default: false },
+    telegramChatId: { type: String, default: '' },
+    telegramMessageId: { type: Number, default: null },
   },
   { timestamps: true }
 );

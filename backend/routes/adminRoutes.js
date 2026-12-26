@@ -10,7 +10,7 @@ const AuditLog = require('../models/AuditLog');
 const { requireAdmin, JWT_SECRET } = require('../middleware/auth');
 const { upload, uploadDir } = require('../middleware/upload');
 const { uploadToStorage, deleteFromStorage } = require('../utils/cloudinaryStorage');
-const { sendTestTelegram } = require('../utils/telegramNotifier');
+const { sendTestTelegram, syncTelegramOrderStatus } = require('../utils/telegramNotifier');
 const { testFamPayImap } = require('../utils/fampayVerifier');
 
 const router = express.Router();
@@ -216,6 +216,7 @@ router.patch('/jobs/:id/approve', requireAdmin, async (req, res) => {
     const io = req.app.get('io');
     if (io) {
       io.emit(`job_update_${job.tokenNumber}`, job);
+      io.to('admin_room').emit('job_updated', job);
       const composedIdx = job.files.findIndex((f) => f.role === 'a4_composed');
       const primaryIdx = composedIdx >= 0 ? composedIdx : 0;
       const proxyPath = `/api/public/jobs/${job._id}/file/${primaryIdx}`;
@@ -230,6 +231,8 @@ router.patch('/jobs/:id/approve', requireAdmin, async (req, res) => {
         files: job.files,
       });
     }
+
+    syncTelegramOrderStatus({ settings, job, statusText: `✅ Approved on Dashboard (${job.printerUsed})` });
 
     res.json({ ...job.toObject(), bridgeConnected: Boolean(settings?.printer?.bridgeConnected) });
   } catch (err) {
@@ -274,6 +277,8 @@ router.put('/jobs/:id/update-composed', requireAdmin, upload.single('composedA4'
     }
     await job.save();
     await logAction('JOB_EDITED', `Admin re-cropped/edited ${job.tokenNumber}`);
+    const io = req.app.get('io');
+    if (io) io.to('admin_room').emit('job_updated', job);
     res.json(job);
   } catch (err) {
     res.status(500).json({ error: 'Failed to update composed sheet' });
@@ -296,7 +301,11 @@ router.patch('/jobs/:id/complete', requireAdmin, async (req, res) => {
     const io = req.app.get('io');
     if (io) {
       io.emit(`job_update_${job.tokenNumber}`, job);
+      io.to('admin_room').emit('job_updated', job);
     }
+
+    const settings = await ShopSettings.findOne();
+    syncTelegramOrderStatus({ settings, job, statusText: `✅ Completed & Paid (₹${job.totalAmount})` });
 
     res.json(job);
   } catch (err) {
@@ -319,7 +328,11 @@ router.patch('/jobs/:id/reject', requireAdmin, async (req, res) => {
     const io = req.app.get('io');
     if (io) {
       io.emit(`job_update_${job.tokenNumber}`, job);
+      io.to('admin_room').emit('job_updated', job);
     }
+
+    const settings = await ShopSettings.findOne();
+    syncTelegramOrderStatus({ settings, job, statusText: `❌ Rejected on Dashboard` });
 
     res.json(job);
   } catch (err) {
@@ -340,8 +353,12 @@ router.delete('/jobs/:id', requireAdmin, async (req, res) => {
         if (fs.existsSync(p)) fs.unlinkSync(p);
       }
     }
+    const settings = await ShopSettings.findOne();
+    syncTelegramOrderStatus({ settings, job, statusText: `🗑️ Deleted on Dashboard` });
     await job.deleteOne();
     await logAction('JOB_DELETED', `Deleted ${job.tokenNumber}`);
+    const io = req.app.get('io');
+    if (io) io.to('admin_room').emit('job_deleted', { _id: job._id, tokenNumber: job.tokenNumber });
     res.json({ deleted: true });
   } catch (err) {
     res.status(500).json({ error: 'Failed to delete job' });
