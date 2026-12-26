@@ -209,29 +209,30 @@ def correct_orientation(image: np.ndarray) -> Tuple[np.ndarray, int]:
     return image, 0
 
 
-def deskew_by_text_lines(image: np.ndarray, max_angle: float = 8.0) -> np.ndarray:
+def deskew_by_text_lines(image: np.ndarray, max_angle: float = 10.0) -> np.ndarray:
     """
-    Fine-tune deskew (-8 deg to +8 deg) using horizontal projection variance
-    of text lines and divider borders so the card is 100% straight.
+    Fine-tune deskew (-10 deg to +10 deg) using horizontal Sobel-Y edge
+    projection variance so text lines and card borders become 100% horizontal.
     """
     h, w = image.shape[:2]
-    small_w = 240
+    small_w = 260
     scale = small_w / max(1, w)
     small = cv2.resize(image, (small_w, max(1, int(h * scale))))
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    # Invert so dark text/lines become bright signal
-    inv = 255 - gray
-    _, thresh = cv2.threshold(inv, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    # Horizontal edges only (ignores solid photo/shadow blocks, locks onto text & card lines)
+    sobel_y = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
+    _, edge_bin = cv2.threshold(
+        np.clip(sobel_y, 0, 255).astype(np.uint8), 35, 255, cv2.THRESH_BINARY
+    )
 
-    sh, sw = thresh.shape[:2]
+    sh, sw = edge_bin.shape[:2]
     center = (sw / 2.0, sh / 2.0)
     best_angle = 0.0
     best_score = -1.0
 
-    # Coarse + fine search from -max_angle to +max_angle
     for angle in np.arange(-max_angle, max_angle + 0.25, 0.5):
         M = cv2.getRotationMatrix2D(center, float(angle), 1.0)
-        rotated = cv2.warpAffine(thresh, M, (sw, sh), flags=cv2.INTER_NEAREST, borderValue=0)
+        rotated = cv2.warpAffine(edge_bin, M, (sw, sh), flags=cv2.INTER_NEAREST, borderValue=0)
         row_sums = np.sum(rotated, axis=1, dtype=np.float64)
         score = float(np.var(row_sums))
         if score > best_score:
@@ -250,6 +251,47 @@ def deskew_by_text_lines(image: np.ndarray, max_angle: float = 8.0) -> np.ndarra
         flags=cv2.INTER_CUBIC,
         borderMode=cv2.BORDER_REPLICATE,
     )
+
+
+def tight_crop_deskewed(image: np.ndarray) -> np.ndarray:
+    """
+    After deskewing, tightly trim any remaining outer paper/shadow margins
+    using dense edge-energy projection with a 2% safety margin.
+    """
+    h, w = image.shape[:2]
+    small_w = 320
+    scale = small_w / max(1, w)
+    small = cv2.resize(image, (small_w, max(1, int(h * scale))))
+    sh, sw = small.shape[:2]
+
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    gx = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
+    gy = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
+    mag = gx + gy
+    # Ignore faint paper grain (< 45)
+    mag[mag < 45] = 0
+
+    row_e = np.sum(mag, axis=1)
+    col_e = np.sum(mag, axis=0)
+    r_thresh = max(1.0, float(row_e.max()) * 0.08)
+    c_thresh = max(1.0, float(col_e.max()) * 0.08)
+
+    y_idx = np.where(row_e >= r_thresh)[0]
+    x_idx = np.where(col_e >= c_thresh)[0]
+    if len(y_idx) == 0 or len(x_idx) == 0:
+        return image
+
+    pad_y = max(2, int((y_idx[-1] - y_idx[0]) * 0.025))
+    pad_x = max(2, int((x_idx[-1] - x_idx[0]) * 0.02))
+
+    y1 = max(0, int((y_idx[0] - pad_y) / scale))
+    y2 = min(h, int((y_idx[-1] + pad_y) / scale))
+    x1 = max(0, int((x_idx[0] - pad_x) / scale))
+    x2 = min(w, int((x_idx[-1] + pad_x) / scale))
+
+    if (y2 - y1) < h * 0.35 or (x2 - x1) < w * 0.35:
+        return image
+    return image[y1:y2, x1:x2]
 
 
 def apply_clahe_enhance(image: np.ndarray) -> np.ndarray:
@@ -298,7 +340,8 @@ def process_document_bytes(image_bytes: bytes, enhance: bool = True) -> dict:
         cropped = image
 
     cropped, rotation_applied = correct_orientation(cropped)
-    cropped = deskew_by_text_lines(cropped, max_angle=8.0)
+    cropped = deskew_by_text_lines(cropped, max_angle=10.0)
+    cropped = tight_crop_deskewed(cropped)
 
     if enhance:
         cropped = apply_clahe_enhance(cropped)
