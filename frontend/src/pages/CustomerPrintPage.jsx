@@ -75,6 +75,8 @@ export default function CustomerPrintPage() {
   const [backFile, setBackFile] = useState(null);
   const [frontImgObj, setFrontImgObj] = useState(null);
   const [backImgObj, setBackImgObj] = useState(null);
+  const [rawFrontImgObj, setRawFrontImgObj] = useState(null);
+  const [rawBackImgObj, setRawBackImgObj] = useState(null);
   const [frontOpts, setFrontOpts] = useState({ crop: null, rotate: 0, detected: false, trim: { t: 0, b: 0, l: 0, r: 0 } });
   const [backOpts, setBackOpts] = useState({ crop: null, rotate: 0, detected: false, trim: { t: 0, b: 0, l: 0, r: 0 } });
   const [activeCropSide, setActiveCropSide] = useState(null);
@@ -292,10 +294,12 @@ export default function CustomerPrintPage() {
 
       if (side === 'front') {
         setFrontFile(file);
+        setRawFrontImgObj(rawImg);
         setFrontImgObj(targetImg);
         setFrontOpts(optsObj);
       } else {
         setBackFile(file);
+        setRawBackImgObj(rawImg);
         setBackImgObj(targetImg);
         setBackOpts(optsObj);
       }
@@ -527,21 +531,21 @@ export default function CustomerPrintPage() {
     <div className={`min-h-screen flex flex-col ${darkMode ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
       {/* Top Navbar */}
       <header className={`sticky top-0 z-30 backdrop-blur border-b ${darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white/90 border-slate-200'}`}>
-        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="max-w-5xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div
-              className="w-10 h-10 rounded-xl flex items-center justify-center text-white font-bold shadow-sm shrink-0"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-white font-bold shadow-sm shrink-0"
               style={{ backgroundColor: primaryColor }}
             >
-              <Printer className="w-5 h-5" />
+              <Printer className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
             <div className="min-w-0">
-              <h1 className="font-bold text-base sm:text-lg truncate">{shop?.shopName || 'QR Se Print'}</h1>
-              <p className="text-xs text-slate-500 truncate">{shop?.tagline}</p>
+              <h1 className="font-bold text-sm sm:text-lg truncate">{shop?.shopName || 'QR Se Print'}</h1>
+              <p className="text-[11px] sm:text-xs text-slate-500 truncate">{shop?.tagline}</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <span
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${
                 shop?.isOpen ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
@@ -804,7 +808,14 @@ export default function CustomerPrintPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => setCropModalSide('front')}
+                              onClick={() => {
+                                if (rawFrontImgObj && rawFrontImgObj !== frontImgObj) {
+                                  const b = autoDetectCardBounds(rawFrontImgObj, { side: 'front', cardPreset });
+                                  setFrontImgObj(rawFrontImgObj);
+                                  setFrontOpts((o) => ({ ...o, crop: b, quad: b.quad || null, rotate: 0 }));
+                                }
+                                setCropModalSide('front');
+                              }}
                               className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-indigo-600 text-white font-semibold"
                             >
                               <Crop className="w-3 h-3" /> Perspective / Crop
@@ -854,7 +865,14 @@ export default function CustomerPrintPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setCropModalSide('back')}
+                                onClick={() => {
+                                  if (rawBackImgObj && rawBackImgObj !== backImgObj) {
+                                    const b = autoDetectCardBounds(rawBackImgObj, { side: 'back', cardPreset });
+                                    setBackImgObj(rawBackImgObj);
+                                    setBackOpts((o) => ({ ...o, crop: b, quad: b.quad || null, rotate: 0 }));
+                                  }
+                                  setCropModalSide('back');
+                                }}
                                 className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-indigo-600 text-white font-semibold"
                               >
                                 <Crop className="w-3 h-3" /> Perspective / Crop

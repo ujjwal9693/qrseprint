@@ -213,21 +213,22 @@ export default function InteractiveCropModal({
           </div>
         </div>
 
-        <div
-          ref={containerRef}
-          onPointerDown={(e) => mode === 'rect' && handlePointerDown(e, 'draw')}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          className="relative w-full max-h-[60vh] bg-slate-900 rounded-2xl overflow-hidden select-none touch-none flex items-center justify-center"
-        >
-          {imgSrc && (
-            <img
-              src={imgSrc}
-              alt="Crop Target"
-              draggable={false}
-              className="w-full h-auto max-h-[60vh] object-contain pointer-events-none"
-            />
-          )}
+        <div className="w-full max-h-[60vh] bg-slate-900 rounded-2xl overflow-hidden flex items-center justify-center p-1">
+          <div
+            ref={containerRef}
+            onPointerDown={(e) => mode === 'rect' && handlePointerDown(e, 'draw')}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            className="relative inline-block select-none touch-none"
+          >
+            {imgSrc && (
+              <img
+                src={imgSrc}
+                alt="Crop Target"
+                draggable={false}
+                className="block max-w-full max-h-[58vh] w-auto h-auto pointer-events-none"
+              />
+            )}
 
           {mode === 'perspective' ? (
             <>
@@ -276,6 +277,7 @@ export default function InteractiveCropModal({
               <div onPointerDown={(e) => handlePointerDown(e, 'br')} className="absolute -bottom-2 -right-2 w-4 h-4 bg-white border-2 border-indigo-600 rounded-full cursor-nwse-resize" />
             </div>
           )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
