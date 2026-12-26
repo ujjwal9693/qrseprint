@@ -20,12 +20,14 @@ async function cropDocumentWithAI(req, res) {
     }
 
     const enhance = req.body.enhance !== 'false';
+    const side = req.body.side === 'back' ? 'back' : 'front';
     const form = new FormData();
     form.append('file', req.file.buffer, {
       filename: req.file.originalname || 'document.jpg',
       contentType: req.file.mimetype || 'image/jpeg',
     });
     form.append('enhance', String(enhance));
+    form.append('side', side);
 
     let aiResp;
     try {

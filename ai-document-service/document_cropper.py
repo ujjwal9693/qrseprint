@@ -304,12 +304,124 @@ def apply_clahe_enhance(image: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(merged, cv2.COLOR_LAB2BGR)
 
 
-def process_document_bytes(image_bytes: bytes, enhance: bool = True) -> dict:
-    """Full AI pipeline: YOLOv8-Seg -> 4-point perspective warp -> Tesseract OSD -> CLAHE."""
+def split_card_by_vertical_borders(image: np.ndarray, side: str = "front") -> Optional[np.ndarray]:
+    """
+    Detects solid dark vertical border lines (common in e-Aadhaar / PAN cutouts)
+    and drops leftover slivers from adjacent cards on the left or right.
+    """
+    h, w = image.shape[:2]
+    small_w = 400
+    scale = small_w / max(1, w)
+    sh = max(1, int(h * scale))
+    small = cv2.resize(image, (small_w, sh))
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+
+    # Find active vertical span [y1..y2] ignoring outer white margins
+    row_dark = np.mean(gray < 180, axis=1)
+    active_rows = np.where(row_dark > 0.02)[0]
+    if len(active_rows) < sh * 0.35:
+        return None
+    y1, y2 = int(active_rows[0]), int(active_rows[-1])
+    active_h = max(1, y2 - y1 + 1)
+
+    # 3px horizontal neighborhood min so thin 1px borders aren't lost to downscaling
+    sub = gray[y1 : y2 + 1, :]
+    padded = np.pad(sub, ((0, 0), (1, 1)), mode="edge")
+    min3 = np.minimum(padded[:, :-2], np.minimum(padded[:, 1:-1], padded[:, 2:]))
+    col_line_ratio = np.sum(min3 < 170, axis=0) / float(active_h)
+
+    v_lines = []
+    for x in range(1, small_w - 1):
+        if col_line_ratio[x] > 0.76:
+            if not v_lines or x - v_lines[-1]["end"] > 5:
+                v_lines.append({"start": x, "end": x, "peak": float(col_line_ratio[x]), "center": x})
+            else:
+                last = v_lines[-1]
+                last["end"] = x
+                if col_line_ratio[x] > last["peak"]:
+                    last["peak"] = float(col_line_ratio[x])
+                    last["center"] = x
+
+    thin_lines = [l for l in v_lines if (l["end"] - l["start"]) <= 8]
+    if not thin_lines:
+        return None
+
+    x1_px, x2_px = 0, small_w - 1
+    if len(thin_lines) >= 2:
+        spans = []
+        for i in range(len(thin_lines) - 1):
+            l_x = thin_lines[i]["center"]
+            r_x = thin_lines[i + 1]["center"]
+            if (r_x - l_x) >= small_w * 0.32:
+                spans.append((l_x, r_x, r_x - l_x))
+        if spans:
+            if len(spans) >= 2:
+                chosen = spans[-1] if side == "back" else spans[0]
+            else:
+                chosen = max(spans, key=lambda s: s[2])
+            x1_px, x2_px = chosen[0], chosen[1]
+        else:
+            # Handle outer border + inner sliver splitter
+            left_split = next((l["center"] for l in thin_lines if small_w * 0.05 < l["center"] < small_w * 0.40), None)
+            right_split = next((l["center"] for l in reversed(thin_lines) if small_w * 0.60 < l["center"] < small_w * 0.95), None)
+            if left_split and side == "back":
+                x1_px = left_split
+            elif right_split and side == "front":
+                x2_px = right_split
+            elif left_split:
+                x1_px = left_split
+            elif right_split:
+                x2_px = right_split
+            else:
+                return None
+    else:
+        cx = thin_lines[0]["center"]
+        if small_w * 0.06 < cx < small_w * 0.40:
+            x1_px = cx
+        elif small_w * 0.60 < cx < small_w * 0.94:
+            x2_px = cx
+        else:
+            return None
+
+    if (x2_px - x1_px) < small_w * 0.42:
+        return None
+
+    rx1 = max(0, int(x1_px / scale))
+    rx2 = min(w, int(x2_px / scale))
+    ry1 = max(0, int(y1 / scale))
+    ry2 = min(h, int((y2 + 1) / scale))
+    return image[ry1:ry2, rx1:rx2]
+
+
+def process_document_bytes(image_bytes: bytes, enhance: bool = True, side: str = "front") -> dict:
+    """Full AI pipeline: Border Sliver Split / YOLOv8-Seg -> Perspective Warp -> OSD -> CLAHE."""
     np_arr = np.frombuffer(image_bytes, np.uint8)
     image = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
     if image is None:
         raise ValueError("Unable to decode uploaded image")
+
+    # Check first if this is a flat/e-Aadhaar cutout with a solid vertical border & leftover sliver
+    split_crop = split_card_by_vertical_borders(image, side=side)
+    if split_crop is not None:
+        cropped = split_crop
+        method = "border-sliver-split"
+        cropped, rotation_applied = correct_orientation(cropped)
+        cropped = deskew_by_text_lines(cropped, max_angle=6.0)
+        cropped = tight_crop_deskewed(cropped)
+        if enhance:
+            cropped = apply_clahe_enhance(cropped)
+        ok, encoded = cv2.imencode(".jpg", cropped, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
+        if not ok:
+            raise RuntimeError("Failed to encode cropped JPEG")
+        b64 = base64.b64encode(encoded.tobytes()).decode("utf-8")
+        out_h, out_w = cropped.shape[:2]
+        return {
+            "image_base64": b64,
+            "width": out_w,
+            "height": out_h,
+            "rotation_applied": rotation_applied,
+            "method": method,
+        }
 
     orig_h, orig_w = image.shape[:2]
     pts = None

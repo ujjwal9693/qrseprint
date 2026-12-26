@@ -38,13 +38,14 @@ def health():
 async def crop_document(
     file: UploadFile = File(...),
     enhance: bool = Form(True),
+    side: str = Form("front"),
 ):
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="Empty file uploaded")
 
     try:
-        result = process_document_bytes(content, enhance=enhance)
+        result = process_document_bytes(content, enhance=enhance, side=side)
         return {
             "ok": True,
             "filename": file.filename,
