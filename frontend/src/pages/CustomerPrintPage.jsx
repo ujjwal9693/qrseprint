@@ -922,18 +922,55 @@ export default function CustomerPrintPage() {
       )}
 
       {/* Shop Closed Overlay */}
-      {shop && !shop.isOpen ? (
-        <div className="max-w-xl mx-auto mt-12 px-4">
-          <div className="bg-white rounded-3xl shadow-lg border border-rose-100 p-8 text-center">
-            <div className="w-16 h-16 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto mb-4">
-              <Clock className="w-8 h-8" />
+      {shop && !shop.isOpen ? (() => {
+        const parseTimeToMins = (str) => {
+          const m = String(str || '').trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+          if (!m) return null;
+          let h = parseInt(m[1], 10);
+          const min = parseInt(m[2], 10);
+          const ampm = m[3]?.toUpperCase();
+          if (ampm === 'PM' && h < 12) h += 12;
+          if (ampm === 'AM' && h === 12) h = 0;
+          return h * 60 + min;
+        };
+        let isWithinHours = true;
+        if (shop.openHours && shop.openHours.includes('-')) {
+          const [startStr, endStr] = shop.openHours.split('-');
+          const startM = parseTimeToMins(startStr);
+          const endM = parseTimeToMins(endStr);
+          if (startM !== null && endM !== null) {
+            const now = new Date();
+            const curM = now.getHours() * 60 + now.getMinutes();
+            isWithinHours = endM >= startM ? (curM >= startM && curM <= endM) : (curM >= startM || curM <= endM);
+          }
+        }
+        const isHi = lang !== 'en';
+        const titleText = isWithinHours
+          ? (isHi ? 'प्रिंटिंग अभी बंद है' : 'Printing is Temporarily Paused')
+          : (isHi ? 'दुकान बंद हो गई है' : 'Shop is Closed for Today');
+        const bodyText = isWithinHours
+          ? (isHi
+              ? 'प्रिंटिंग अभी बंद है, एडमिन अभी व्यस्त हैं। कृपया कुछ समय बाद फिर से चेक करें।'
+              : 'Printing is currently paused as the admin is busy. Please check back after some time.')
+          : (isHi
+              ? 'दुकान अभी बंद हो गई है, अब कल वर्किंग टाइम में प्रयास करें।'
+              : 'Shop is closed for today. Please try again tomorrow during working hours.');
+
+        return (
+          <div className="max-w-xl mx-auto mt-12 px-4">
+            <div className="bg-white rounded-3xl shadow-lg border border-rose-100 p-8 text-center">
+              <div className="w-16 h-16 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto mb-4">
+                <Clock className="w-8 h-8" />
+              </div>
+              <h2 className="text-2xl font-bold text-slate-900">{titleText}</h2>
+              <p className="text-slate-600 mt-2">{bodyText}</p>
+              <p className="text-sm text-slate-400 mt-4">
+                {isHi ? 'समय' : 'Hours'}: {shop.openHours}
+              </p>
             </div>
-            <h2 className="text-2xl font-bold text-slate-900">Shop is Currently Closed</h2>
-            <p className="text-slate-600 mt-2">{shop.closedMessage}</p>
-            <p className="text-sm text-slate-400 mt-4">Hours: {shop.openHours}</p>
           </div>
-        </div>
-      ) : (
+        );
+      })() : (
         <main className="max-w-5xl mx-auto px-4 mt-6">
           {/* Hero & Live Queue Info */}
           <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
