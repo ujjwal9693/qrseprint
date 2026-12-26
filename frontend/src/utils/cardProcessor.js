@@ -588,12 +588,19 @@ function computeHomography(dstPts, srcPts) {
  * Warps a 4-corner perspective quad [TL, TR, BR, BL] into a flat targetW x targetH canvas.
  */
 function drawPerspectiveQuad(ctx, img, quad, targetW, targetH) {
+  // Downscale huge 12MP mobile photos to max 1400px before getImageData for 10x faster rendering
+  const maxDim = 1400;
+  const s = Math.min(1, maxDim / Math.max(img.width, img.height));
+  const sw = Math.max(1, Math.round(img.width * s));
+  const sh = Math.max(1, Math.round(img.height * s));
+  const scaledQuad = quad.map((p) => ({ x: p.x * s, y: p.y * s }));
+
   const srcCanvas = document.createElement('canvas');
-  srcCanvas.width = img.width;
-  srcCanvas.height = img.height;
+  srcCanvas.width = sw;
+  srcCanvas.height = sh;
   const srcCtx = srcCanvas.getContext('2d');
-  srcCtx.drawImage(img, 0, 0);
-  const srcData = srcCtx.getImageData(0, 0, img.width, img.height).data;
+  srcCtx.drawImage(img, 0, 0, sw, sh);
+  const srcData = srcCtx.getImageData(0, 0, sw, sh).data;
 
   const dstImg = ctx.createImageData(targetW, targetH);
   const dstData = dstImg.data;
@@ -604,9 +611,7 @@ function drawPerspectiveQuad(ctx, img, quad, targetW, targetH) {
     { x: targetW, y: targetH },
     { x: 0, y: targetH },
   ];
-  const H = computeHomography(dstPts, quad);
-  const sw = img.width;
-  const sh = img.height;
+  const H = computeHomography(dstPts, scaledQuad);
 
   for (let v = 0; v < targetH; v++) {
     for (let u = 0; u < targetW; u++) {

@@ -274,7 +274,10 @@ export default function CustomerPrintPage() {
   ]);
 
   useEffect(() => {
-    regenerateA4();
+    const timer = setTimeout(() => {
+      regenerateA4();
+    }, 90);
+    return () => clearTimeout(timer);
   }, [regenerateA4]);
 
   const handleCardUpload = async (side, file) => {

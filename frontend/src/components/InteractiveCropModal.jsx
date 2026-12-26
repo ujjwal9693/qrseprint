@@ -59,17 +59,21 @@ export default function InteractiveCropModal({
 
   const [dragMode, setDragMode] = useState(null); // 'q0'..'q3' | 'move' | 'tl' | 'tr' | 'bl' | 'br' | 'draw'
   const [startPt, setStartPt] = useState({ x: 0, y: 0, box: null });
-  const [imgSrc, setImgSrc] = useState('');
+  const [imgSrc, setImgSrc] = useState(() => (img?.src ? img.src : ''));
 
   useEffect(() => {
     if (!img) return;
+    if (img.src) {
+      setImgSrc(img.src);
+      return;
+    }
     const c = document.createElement('canvas');
-    const maxW = 900;
+    const maxW = 800;
     const scale = Math.min(1, maxW / img.width);
     c.width = Math.round(img.width * scale);
     c.height = Math.round(img.height * scale);
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    setImgSrc(c.toDataURL('image/jpeg', 0.9));
+    setImgSrc(c.toDataURL('image/jpeg', 0.88));
   }, [img]);
 
   const getRelPoint = (e) => {
@@ -182,15 +186,15 @@ export default function InteractiveCropModal({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="font-extrabold text-base sm:text-lg flex items-center gap-2">
-              <span>AI Crop Preview &amp; Custom Edit</span>
+              <span>AI क्रॉप प्रीव्यू</span>
               <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold">
-                Auto-Cropped
+                ऑटो-क्रॉप
               </span>
             </h3>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-600">
               {mode === 'perspective'
-                ? 'Check the cropped area or drag the 4 corner dots (TL, TR, BR, BL), then tap Save.'
-                : 'Drag corners to resize or draw a rectangle, then tap Save.'}
+                ? 'कोनों (TL, TR, BR, BL) से पकड़कर एरिया सेलेक्ट करें और सेव करें।'
+                : 'बॉक्स के कोनों से पकड़कर एरिया चुनें और सेव करें।'}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -202,7 +206,7 @@ export default function InteractiveCropModal({
                   mode === 'perspective' ? 'bg-indigo-600 text-white' : 'text-slate-600'
                 }`}
               >
-                <Move className="w-3.5 h-3.5" /> 4-Corner Perspective
+                <Move className="w-3.5 h-3.5" /> 4-कोना
               </button>
               <button
                 type="button"
@@ -211,10 +215,10 @@ export default function InteractiveCropModal({
                   mode === 'rect' ? 'bg-indigo-600 text-white' : 'text-slate-600'
                 }`}
               >
-                <Square className="w-3.5 h-3.5" /> Rectangle
+                <Square className="w-3.5 h-3.5" /> बॉक्स
               </button>
             </div>
-            <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100">
+            <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100" aria-label="Close">
               <X className="w-5 h-5" />
             </button>
           </div>
@@ -292,70 +296,58 @@ export default function InteractiveCropModal({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const ai = onResetAi();
+              if (ai && img) {
+                setQuad(cropToQuad(ai));
+                setBox({
+                  x: ai.x / img.width,
+                  y: ai.y / img.height,
+                  w: ai.w / img.width,
+                  h: ai.h / img.height,
+                });
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-indigo-600" /> AI रीसेट
+          </button>
+
+          {onUseOriginal && rawImg && (
             <button
               type="button"
               onClick={() => {
-                const ai = onResetAi();
-                if (ai && img) {
-                  setQuad(cropToQuad(ai));
+                const origBounds = onUseOriginal();
+                if (origBounds && rawImg) {
+                  setQuad([
+                    { x: origBounds.x / rawImg.width, y: origBounds.y / rawImg.height },
+                    { x: (origBounds.x + origBounds.w) / rawImg.width, y: origBounds.y / rawImg.height },
+                    { x: (origBounds.x + origBounds.w) / rawImg.width, y: (origBounds.y + origBounds.h) / rawImg.height },
+                    { x: origBounds.x / rawImg.width, y: (origBounds.y + origBounds.h) / rawImg.height },
+                  ]);
                   setBox({
-                    x: ai.x / img.width,
-                    y: ai.y / img.height,
-                    w: ai.w / img.width,
-                    h: ai.h / img.height,
+                    x: origBounds.x / rawImg.width,
+                    y: origBounds.y / rawImg.height,
+                    w: origBounds.w / rawImg.width,
+                    h: origBounds.h / rawImg.height,
                   });
                 }
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold"
             >
-              <Sparkles className="w-3.5 h-3.5 text-indigo-600" /> Reset to AI Auto-Crop
+              ओरिजिनल से चुनें
             </button>
-            {onUseOriginal && rawImg && (
-              <button
-                type="button"
-                onClick={() => {
-                  const origBounds = onUseOriginal();
-                  if (origBounds && rawImg) {
-                    setQuad(
-                      [
-                        { x: origBounds.x / rawImg.width, y: origBounds.y / rawImg.height },
-                        { x: (origBounds.x + origBounds.w) / rawImg.width, y: origBounds.y / rawImg.height },
-                        { x: (origBounds.x + origBounds.w) / rawImg.width, y: (origBounds.y + origBounds.h) / rawImg.height },
-                        { x: origBounds.x / rawImg.width, y: (origBounds.y + origBounds.h) / rawImg.height },
-                      ]
-                    );
-                    setBox({
-                      x: origBounds.x / rawImg.width,
-                      y: origBounds.y / rawImg.height,
-                      w: origBounds.w / rawImg.width,
-                      h: origBounds.h / rawImg.height,
-                    });
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold"
-              >
-                Crop from Original Image
-              </button>
-            )}
-          </div>
+          )}
 
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleSave}
-              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
-            >
-              <Check className="w-4 h-4" /> Save &amp; Confirm Crop
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleSave}
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white text-xs font-bold shadow-sm"
+          >
+            <Check className="w-4 h-4" /> सेव करें
+          </button>
         </div>
       </div>
     </div>
