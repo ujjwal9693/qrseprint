@@ -576,8 +576,13 @@ export default function CustomerPrintPage() {
       `Hi ${shop?.shopName}, I sent a print job!\nToken: ${submittedJob.tokenNumber}\nAmount: ₹${submittedJob.totalAmount} (Cash)`
     );
 
+    const isOnlineGatewayActive =
+      submittedJob.paymentMethod === 'online' &&
+      submittedJob.paymentStatus !== 'paid' &&
+      Boolean(shop?.paymentGateway?.upiId);
+
     return (
-      <div className="min-h-screen bg-slate-50 py-8 px-4">
+      <div className="min-h-screen bg-slate-100 py-6 sm:py-10 px-3 sm:px-6">
         {/* Payment Success Animation Modal */}
         {showPaySuccessAnim && (
           <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
@@ -590,7 +595,7 @@ export default function CustomerPrintPage() {
               </div>
               <h2 className="text-2xl font-extrabold text-slate-900">Payment Successful!</h2>
               <p className="text-sm text-slate-600">
-                Received <strong className="text-emerald-600">₹{submittedJob.totalAmount}</strong> via FamPay
+                Received <strong className="text-emerald-600">₹{submittedJob.totalAmount}</strong> via NDS Payment Gateway
               </p>
               {(submittedJob.matchedTransactionId || submittedJob.matchedUtr) && (
                 <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono text-slate-700">
@@ -609,189 +614,285 @@ export default function CustomerPrintPage() {
           </div>
         )}
 
-        <div className="max-w-lg mx-auto bg-white rounded-3xl shadow-xl border border-slate-100 p-6 sm:p-8 text-center">
-          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-600 mb-4">
-            <StatusIcon className="w-8 h-8" />
-          </div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Your Print Token</p>
-          <h1 className="text-4xl font-extrabold text-slate-900 mt-1">{submittedJob.tokenNumber}</h1>
-          <div className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-sm font-semibold mt-4 ${st.color}`}>
-            <StatusIcon className="w-4 h-4" />
-            {st.label}
-          </div>
+        <div className={`${isOnlineGatewayActive ? 'max-w-4xl' : 'max-w-lg'} mx-auto`}>
+          {isOnlineGatewayActive ? (() => {
+            const upiId = shop.paymentGateway.upiId.trim();
+            const pn = encodeURIComponent(shop.paymentGateway.merchantName || shop.shopName || 'NDS Print');
+            const tn = encodeURIComponent(submittedJob.paymentRef || submittedJob.tokenNumber);
+            const upiLink = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${pn}&am=${submittedJob.totalAmount}&cu=INR&tn=${tn}`;
 
-          {submittedJob.status === 'rejected' && submittedJob.rejectionReason && (
-            <div className="mt-4 p-3 rounded-xl bg-rose-50 text-rose-700 text-sm">
-              Reason: {submittedJob.rejectionReason}
-            </div>
-          )}
-
-          {/* FamPay / UPI Online Payment Box (QR + Copy UPI ID + Direct App Open + Auto Email Verify) */}
-          {submittedJob.paymentMethod === 'online' &&
-            submittedJob.paymentStatus !== 'paid' &&
-            shop?.paymentGateway?.upiId && (() => {
-              const upiId = shop.paymentGateway.upiId.trim();
-              const pn = encodeURIComponent(shop.paymentGateway.merchantName || shop.shopName || 'QR Se Print');
-              const tn = encodeURIComponent(submittedJob.paymentRef || submittedJob.tokenNumber);
-              const upiLink = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${pn}&am=${submittedJob.totalAmount}&cu=INR&tn=${tn}`;
-
-              const handleVerifyFamPay = async () => {
-                setVerifyingPay(true);
-                setPayVerifyMsg('');
-                try {
-                  const { data } = await api.post(`/public/jobs/${submittedJob.tokenNumber}/verify-fampay`, {
-                    transactionRef: txRefInput,
-                  });
-                  if (data.paid && data.job) {
-                    setSubmittedJob(data.job);
-                    setPayVerifyMsg('Payment verified successfully!');
-                    setShowPaySuccessAnim(true);
-                    setTimeout(() => setShowPaySuccessAnim(false), 3000);
-                  } else {
-                    setRequiresTxId(Boolean(data.requiresTransactionId));
-                    setPayVerifyMsg(data.message || 'Payment not detected yet.');
-                  }
-                } catch (err) {
-                  setPayVerifyMsg(err.response?.data?.message || 'Verification failed.');
-                } finally {
-                  setVerifyingPay(false);
+            const handleVerifyPayment = async () => {
+              setVerifyingPay(true);
+              setPayVerifyMsg('');
+              try {
+                const { data } = await api.post(`/public/jobs/${submittedJob.tokenNumber}/verify-fampay`, {
+                  transactionRef: txRefInput,
+                });
+                if (data.paid && data.job) {
+                  setSubmittedJob(data.job);
+                  setPayVerifyMsg('Payment verified successfully!');
+                  setShowPaySuccessAnim(true);
+                  setTimeout(() => setShowPaySuccessAnim(false), 3000);
+                } else {
+                  setRequiresTxId(Boolean(data.requiresTransactionId));
+                  setPayVerifyMsg(data.message || 'Payment not confirmed yet. Please wait a moment.');
                 }
-              };
+              } catch (err) {
+                setPayVerifyMsg(err.response?.data?.message || 'Verification failed. Please check UTR.');
+              } finally {
+                setVerifyingPay(false);
+              }
+            };
 
-              return (
-                <div className="mt-6 p-4 sm:p-5 rounded-2xl border-2 border-indigo-200 bg-indigo-50/40 text-left space-y-4">
-                  <div className="flex items-center justify-between">
+            return (
+              <div className="bg-white rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden">
+                {/* Top Gateway Brand Header */}
+                <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950 text-white px-5 sm:px-8 py-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center font-black text-slate-950 text-sm shadow-lg shadow-emerald-500/25">
+                      NDS
+                    </div>
                     <div>
-                      <h3 className="font-extrabold text-slate-900 text-sm">Pay ₹{submittedJob.totalAmount} via FamPay / UPI</h3>
-                      <p className="text-[11px] text-slate-500">Scan QR, copy UPI ID, or open your UPI app directly</p>
+                      <div className="flex items-center gap-2">
+                        <span className="font-extrabold text-sm sm:text-base tracking-tight">NDS Payment Gateway</span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+                          VERIFIED
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300">
+                        Paying to {shop?.paymentGateway?.merchantName || shop?.shopName || 'Merchant'}
+                      </p>
                     </div>
-                    <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
-                      PENDING
-                    </span>
                   </div>
-
-                  {/* Option 1: QR Scanner */}
-                  <div className="bg-white rounded-2xl p-4 border border-slate-200 flex flex-col items-center gap-2">
-                    <QRCodeCanvas value={upiLink} size={172} level="M" includeMargin={false} />
-                    <span className="text-[11px] font-semibold text-slate-500">
-                      Scan with FamPay, GPay, PhonePe, or Paytm
-                    </span>
-                  </div>
-
-                  {/* Option 2: Copy UPI ID */}
-                  <div className="bg-white rounded-xl p-3 border border-slate-200 flex items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="text-[10px] text-slate-400 uppercase font-bold">FamPay / UPI ID</div>
-                      <div className="font-bold text-slate-900 truncate">{upiId}</div>
+                  <div className="flex items-center gap-4 ml-auto">
+                    <div className="text-right">
+                      <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                        Token {submittedJob.tokenNumber}
+                      </div>
+                      <div className="text-xl sm:text-2xl font-black text-emerald-400">
+                        ₹{submittedJob.totalAmount}
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(upiId);
-                        setCopiedUpi(true);
-                        setTimeout(() => setCopiedUpi(false), 2000);
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-bold inline-flex items-center gap-1 shrink-0"
-                    >
-                      <Copy className="w-3.5 h-3.5" /> {copiedUpi ? 'Copied!' : 'Copy'}
-                    </button>
-                  </div>
-
-                  {/* Option 3: Direct App Open */}
-                  <a
-                    href={upiLink}
-                    className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition"
-                  >
-                    <ExternalLink className="w-4 h-4" /> Open FamPay / UPI App (₹{submittedJob.totalAmount})
-                  </a>
-
-                  {/* Auto-Verify / Transaction ID Match */}
-                  <div className="pt-3 border-t border-indigo-200/70 space-y-2.5">
-                    <div className="flex items-center justify-center gap-2 text-xs font-semibold text-indigo-700 bg-indigo-100/70 py-2 px-3 rounded-xl">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      Auto-checking FamPay every 5s...
-                    </div>
-                    <label className="block text-[11px] font-bold text-slate-700">
-                      {requiresTxId
-                        ? 'Required: Enter FamPay Transaction ID (FMPIB...) or UTR'
-                        : 'Optional: Enter FamPay Transaction ID (FMPIB...) or UTR'}
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. FMPIB7153187019 or 634259021697"
-                      value={txRefInput}
-                      onChange={(e) => setTxRefInput(e.target.value)}
-                      className={`w-full px-3 py-2 rounded-xl border text-xs bg-white uppercase font-semibold ${
-                        requiresTxId ? 'border-amber-500 ring-2 ring-amber-200' : 'border-slate-300'
-                      }`}
-                    />
-                    <button
-                      type="button"
-                      onClick={handleVerifyFamPay}
-                      disabled={verifyingPay}
-                      className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 disabled:opacity-60"
-                    >
-                      {verifyingPay ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
-                      {verifyingPay ? 'Checking FamPay Email...' : 'I Have Paid — Verify Payment'}
-                    </button>
-                    {payVerifyMsg && (
-                      <p className="text-xs font-semibold text-center text-indigo-700">{payVerifyMsg}</p>
-                    )}
                   </div>
                 </div>
-              );
-            })()}
 
-          {submittedJob.paymentStatus === 'paid' && (
-            <div className="mt-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
-              ✅ Payment Verified (₹{submittedJob.totalAmount})
-              {submittedJob.matchedTransactionId ? ` • TX: ${submittedJob.matchedTransactionId}` : ''}
-              {submittedJob.matchedUtr ? ` • UTR: ${submittedJob.matchedUtr}` : ''}
+                {/* Left-to-Right Responsive Split Body */}
+                <div className="grid grid-cols-1 md:grid-cols-12">
+                  {/* LEFT PANEL: Scan QR + Order Summary */}
+                  <div className="md:col-span-5 bg-slate-50/90 border-b md:border-b-0 md:border-r border-slate-200 p-5 sm:p-7 flex flex-col justify-between gap-5">
+                    <div>
+                      <div className="flex items-center justify-between mb-3">
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                          Scan &amp; Pay via QR
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                          AWAITING PAYMENT
+                        </span>
+                      </div>
+
+                      <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex flex-col items-center gap-3">
+                        <div className="p-2.5 rounded-xl border-2 border-dashed border-emerald-500/50 bg-white">
+                          <QRCodeCanvas value={upiLink} size={176} level="M" includeMargin={false} />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-1.5 text-[10px] font-bold text-slate-600">
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100">GPay</span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100">PhonePe</span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100">Paytm</span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100">BHIM</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Compact Order Summary */}
+                    <div className="bg-white rounded-2xl p-4 border border-slate-200 text-xs space-y-2">
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Order Token</span>
+                        <span className="font-extrabold text-slate-900">{submittedJob.tokenNumber}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Customer</span>
+                        <span className="font-semibold text-slate-800">{submittedJob.customerName}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Print Details</span>
+                        <span className="font-semibold text-slate-800 uppercase">
+                          {submittedJob.printType.replace('_', ' ')} • {submittedJob.copies}×{submittedJob.pageCount}pg
+                        </span>
+                      </div>
+                      <div className="pt-2 border-t border-slate-100 flex justify-between items-center">
+                        <span className="font-bold text-slate-700">Total Payable</span>
+                        <span className="font-black text-base text-emerald-700">₹{submittedJob.totalAmount}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* RIGHT PANEL: Direct App Pay + UPI ID + Live Verification */}
+                  <div className="md:col-span-7 p-5 sm:p-7 flex flex-col justify-between gap-5">
+                    <div className="space-y-4">
+                      <div>
+                        <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
+                          Choose Payment Option
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Complete your ₹{submittedJob.totalAmount} payment using any UPI app or copy the Merchant UPI ID.
+                        </p>
+                      </div>
+
+                      {/* Direct UPI App Launch */}
+                      <a
+                        href={upiLink}
+                        className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-indigo-500/20 transition"
+                      >
+                        <ExternalLink className="w-4 h-4" /> Pay ₹{submittedJob.totalAmount} via UPI App
+                      </a>
+
+                      {/* Copy Merchant UPI ID */}
+                      <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">
+                            Merchant UPI ID
+                          </div>
+                          <div className="font-bold text-sm text-slate-900 truncate select-all">{upiId}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(upiId);
+                            setCopiedUpi(true);
+                            setTimeout(() => setCopiedUpi(false), 2000);
+                          }}
+                          className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition"
+                        >
+                          <Copy className="w-3.5 h-3.5" /> {copiedUpi ? 'Copied!' : 'Copy'}
+                        </button>
+                      </div>
+
+                      {/* Live Auto-Verification Banner */}
+                      <div className="flex items-center justify-between gap-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 py-2.5 px-3.5 rounded-xl">
+                        <span className="inline-flex items-center gap-2">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                          Verifying payment status automatically...
+                        </span>
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      </div>
+
+                      {/* Optional / Required UTR / Transaction ID Box */}
+                      <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                        <label className="block text-xs font-bold text-slate-700">
+                          {requiresTxId
+                            ? 'Required: Enter 12-digit UTR / Transaction ID'
+                            : 'Already paid? Enter UTR / Transaction ID (Optional)'}
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            placeholder="Enter 12-digit UTR or Transaction Ref"
+                            value={txRefInput}
+                            onChange={(e) => setTxRefInput(e.target.value)}
+                            className={`flex-1 px-3.5 py-2.5 rounded-xl border text-xs bg-white uppercase font-semibold ${
+                              requiresTxId ? 'border-amber-500 ring-2 ring-amber-200' : 'border-slate-300'
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            onClick={handleVerifyPayment}
+                            disabled={verifyingPay}
+                            className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 disabled:opacity-60 shrink-0 transition"
+                          >
+                            {verifyingPay ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                            {verifyingPay ? 'Verifying...' : 'Verify Payment'}
+                          </button>
+                        </div>
+                        {payVerifyMsg && (
+                          <p className="text-xs font-semibold text-indigo-700">{payVerifyMsg}</p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                      <span>🔒 256-bit Secured • NDS Payment Gateway</span>
+                      <button
+                        type="button"
+                        onClick={() => window.location.reload()}
+                        className="text-slate-600 hover:text-slate-900 font-semibold underline"
+                      >
+                        Cancel / New Print
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })() : (
+            <div className="bg-white rounded-3xl shadow-xl border border-slate-100 p-6 sm:p-8 text-center">
+              <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-600 mb-4">
+                <StatusIcon className="w-8 h-8" />
+              </div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Your Print Token</p>
+              <h1 className="text-4xl font-extrabold text-slate-900 mt-1">{submittedJob.tokenNumber}</h1>
+              <div className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-sm font-semibold mt-4 ${st.color}`}>
+                <StatusIcon className="w-4 h-4" />
+                {st.label}
+              </div>
+
+              {submittedJob.status === 'rejected' && submittedJob.rejectionReason && (
+                <div className="mt-4 p-3 rounded-xl bg-rose-50 text-rose-700 text-sm">
+                  Reason: {submittedJob.rejectionReason}
+                </div>
+              )}
+
+              {submittedJob.paymentStatus === 'paid' && (
+                <div className="mt-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
+                  ✅ Payment Verified via NDS Payment Gateway (₹{submittedJob.totalAmount})
+                  {submittedJob.matchedTransactionId ? ` • TX: ${submittedJob.matchedTransactionId}` : ''}
+                  {submittedJob.matchedUtr ? ` • UTR: ${submittedJob.matchedUtr}` : ''}
+                </div>
+              )}
+
+              <div className="mt-6 bg-slate-50 rounded-2xl p-4 text-left space-y-2 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Customer</span>
+                  <span className="font-semibold text-slate-800">{submittedJob.customerName}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Type</span>
+                  <span className="font-semibold text-slate-800 uppercase">{submittedJob.printType.replace('_', ' ')}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Copies / Pages</span>
+                  <span className="font-semibold text-slate-800">
+                    {submittedJob.copies} × {submittedJob.pageCount} page(s) ({submittedJob.colorMode.toUpperCase()})
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Payment</span>
+                  <span className="font-semibold text-emerald-700 uppercase">
+                    {submittedJob.paymentMethod} • {submittedJob.paymentStatus} (₹{submittedJob.totalAmount})
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-6 flex flex-col sm:flex-row gap-3">
+                {shop?.whatsappNumber && (
+                  <a
+                    href={`https://wa.me/${shop.whatsappNumber}?text=${waText}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm transition"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    Share on WhatsApp
+                  </a>
+                )}
+                <button
+                  onClick={() => window.location.reload()}
+                  className="flex-1 px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm transition"
+                >
+                  Print Another File
+                </button>
+              </div>
             </div>
           )}
-
-          <div className="mt-6 bg-slate-50 rounded-2xl p-4 text-left space-y-2 text-sm">
-            <div className="flex justify-between">
-              <span className="text-slate-500">Customer</span>
-              <span className="font-semibold text-slate-800">{submittedJob.customerName}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">Type</span>
-              <span className="font-semibold text-slate-800 uppercase">{submittedJob.printType.replace('_', ' ')}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">Copies / Pages</span>
-              <span className="font-semibold text-slate-800">
-                {submittedJob.copies} × {submittedJob.pageCount} page(s) ({submittedJob.colorMode.toUpperCase()})
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">Payment</span>
-              <span className="font-semibold text-emerald-700 uppercase">
-                {submittedJob.paymentMethod} • {submittedJob.paymentStatus} (₹{submittedJob.totalAmount})
-              </span>
-            </div>
-          </div>
-
-          <div className="mt-6 flex flex-col sm:flex-row gap-3">
-            {shop?.whatsappNumber && (
-              <a
-                href={`https://wa.me/${shop.whatsappNumber}?text=${waText}`}
-                target="_blank"
-                rel="noreferrer"
-                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm transition"
-              >
-                <MessageCircle className="w-4 h-4" />
-                Share on WhatsApp
-              </a>
-            )}
-            <button
-              onClick={() => window.location.reload()}
-              className="flex-1 px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm transition"
-            >
-              Print Another File
-            </button>
-          </div>
         </div>
       </div>
     );
@@ -1636,7 +1737,7 @@ export default function CustomerPrintPage() {
                         />
                         <Smartphone className="w-5 h-5 text-indigo-500" />
                         <span className="text-sm font-semibold">
-                          {shop?.paymentGateway?.onlineEnabled ? 'Online Pay (FamPay / UPI)' : t.onlinePay}
+                          {shop?.paymentGateway?.onlineEnabled ? 'Online Pay (UPI / QR)' : t.onlinePay}
                         </span>
                       </div>
                       {shop?.paymentGateway?.onlineEnabled ? (
