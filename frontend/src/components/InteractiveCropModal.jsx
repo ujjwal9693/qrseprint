@@ -220,21 +220,25 @@ export default function InteractiveCropModal({
           </div>
         </div>
 
-        <div className="w-full max-h-[60vh] bg-slate-900 rounded-2xl overflow-hidden flex items-center justify-center p-1">
+        <div className="w-full min-h-[220px] shrink-0 bg-slate-900 rounded-2xl overflow-hidden flex items-center justify-center p-2">
           <div
             ref={containerRef}
             onPointerDown={(e) => mode === 'rect' && handlePointerDown(e, 'draw')}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            className="relative inline-block select-none touch-none"
+            className="relative inline-block select-none touch-none max-w-full"
           >
-            {imgSrc && (
+            {imgSrc ? (
               <img
                 src={imgSrc}
                 alt="Crop Target"
                 draggable={false}
-                className="block max-w-full max-h-[58vh] w-auto h-auto pointer-events-none"
+                className="block max-w-full max-h-[50dvh] w-auto h-auto pointer-events-none"
               />
+            ) : (
+              <div className="w-48 h-36 flex items-center justify-center text-xs text-slate-400">
+                Loading preview...
+              </div>
             )}
 
           {mode === 'perspective' ? (
