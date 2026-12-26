@@ -26,6 +26,9 @@ import {
   Database,
   AlertTriangle,
   Send,
+  User,
+  Lock,
+  EyeOff,
 } from 'lucide-react';
 import { api, API_BASE, resolveFileUrl } from '../utils/api';
 
@@ -46,8 +49,9 @@ function playNotificationBeep() {
 
 export default function AdminDashboardPage() {
   const [token, setToken] = useState(localStorage.getItem('qrprint_admin_token') || '');
-  const [username, setUsername] = useState('admin');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
 
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -260,44 +264,77 @@ export default function AdminDashboardPage() {
 
   if (!token) {
     return (
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
-        <form onSubmit={handleLogin} className="bg-white rounded-3xl p-8 w-full max-w-sm shadow-2xl space-y-4">
-          <div className="flex items-center gap-3 mb-2">
-            <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center">
-              <Printer className="w-5 h-5" />
+      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-indigo-950 to-slate-900 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white/95 backdrop-blur rounded-3xl p-7 sm:p-9 shadow-2xl border border-white/20 space-y-6">
+          <div className="text-center space-y-2">
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-indigo-600 to-cyan-500 text-white flex items-center justify-center mx-auto shadow-lg shadow-indigo-500/30">
+              <Printer className="w-7 h-7" />
             </div>
-            <div>
-              <h1 className="font-extrabold text-xl text-slate-900">Admin Panel</h1>
-              <p className="text-xs text-slate-500">QR Se Print Management</p>
-            </div>
+            <h1 className="font-extrabold text-2xl text-slate-900 tracking-tight">Admin Portal</h1>
+            <p className="text-xs text-slate-500">Sign in to manage print queue, pricing &amp; shop settings</p>
           </div>
 
-          <input
-            type="text"
-            placeholder="Username"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            className="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm"
-          />
-          <input
-            type="password"
-            placeholder="Password (default: admin123)"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm"
-          />
-          {loginError && <p className="text-xs text-rose-600">{loginError}</p>}
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1.5">Username</label>
+              <div className="relative">
+                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                <input
+                  type="text"
+                  required
+                  autoComplete="username"
+                  placeholder="Enter admin username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-white"
+                />
+              </div>
+            </div>
 
-          <button
-            type="submit"
-            className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm transition"
-          >
-            Sign In
-          </button>
-          <Link to="/" className="block text-center text-xs text-slate-500 hover:underline pt-2">
-            ← Back to Customer Print Page
-          </Link>
-        </form>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1.5">Password</label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600"
+                  aria-label="Toggle password visibility"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            {loginError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-600 text-center">
+                {loginError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-700 hover:to-indigo-800 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 transition"
+            >
+              Sign In to Dashboard
+            </button>
+          </form>
+
+          <div className="pt-2 border-t border-slate-100 text-center">
+            <Link to="/" className="text-xs font-semibold text-slate-500 hover:text-indigo-600 transition">
+              ← Back to Customer Print Page
+            </Link>
+          </div>
+        </div>
       </div>
     );
   }
