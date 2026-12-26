@@ -16,7 +16,39 @@ export function loadImageFromFile(file) {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      resolve(img);
+      const maxDim = 1600;
+      if (img.width <= maxDim && img.height <= maxDim) {
+        resolve(img);
+        return;
+      }
+      // Downscale huge mobile camera photos (12MP/48MP) once so crop modal & A4 rendering stay instant
+      try {
+        const scale = maxDim / Math.max(img.width, img.height);
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * scale));
+        c.height = Math.max(1, Math.round(img.height * scale));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        c.toBlob(
+          (blob) => {
+            if (!blob) {
+              resolve(img);
+              return;
+            }
+            const resizedUrl = URL.createObjectURL(blob);
+            const resizedImg = new Image();
+            resizedImg.onload = () => {
+              URL.revokeObjectURL(url);
+              resolve(resizedImg);
+            };
+            resizedImg.onerror = () => resolve(img);
+            resizedImg.src = resizedUrl;
+          },
+          'image/jpeg',
+          0.92
+        );
+      } catch (_) {
+        resolve(img);
+      }
     };
     img.onerror = (err) => {
       URL.revokeObjectURL(url);
@@ -871,7 +903,7 @@ export async function composeA4Sheet({
     ctx.fillText(`QR Se Print • ${cardLabel}`, 40, A4_HEIGHT_PX - 30);
   }
 
-  const dataUrl = canvas.toDataURL('image/png', 0.95);
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png', 0.95));
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+  const dataUrl = blob ? URL.createObjectURL(blob) : canvas.toDataURL('image/jpeg', 0.90);
   return { dataUrl, blob };
 }

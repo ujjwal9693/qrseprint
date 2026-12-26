@@ -1,5 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { Sparkles, Check, X, Move, Square } from 'lucide-react';
+import { Sparkles, Check, X, Move, Square, Loader2 } from 'lucide-react';
 
 /**
  * Interactive Crop Modal with 2 modes:
@@ -60,6 +60,8 @@ export default function InteractiveCropModal({
   const [dragMode, setDragMode] = useState(null); // 'q0'..'q3' | 'move' | 'tl' | 'tr' | 'bl' | 'br' | 'draw'
   const [startPt, setStartPt] = useState({ x: 0, y: 0, box: null });
   const [imgSrc, setImgSrc] = useState(() => (img?.src ? img.src : ''));
+  const [saving, setSaving] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
 
   const imgToDataUrl = (imageObj) => {
     try {
@@ -157,33 +159,44 @@ export default function InteractiveCropModal({
   const handlePointerUp = () => setDragMode(null);
 
   const handleSave = () => {
-    if (mode === 'perspective') {
-      const absQuad = quad.map((p) => ({
-        x: Math.round(p.x * img.width),
-        y: Math.round(p.y * img.height),
-      }));
-      const xs = absQuad.map((p) => p.x);
-      const ys = absQuad.map((p) => p.y);
-      const minX = Math.min(...xs);
-      const minY = Math.min(...ys);
-      onApply({
-        x: minX,
-        y: minY,
-        w: Math.max(20, Math.max(...xs) - minX),
-        h: Math.max(20, Math.max(...ys) - minY),
-        quad: absQuad,
-        detected: false,
-      });
-    } else {
-      onApply({
-        x: Math.round(box.x * img.width),
-        y: Math.round(box.y * img.height),
-        w: Math.max(20, Math.round(box.w * img.width)),
-        h: Math.max(20, Math.round(box.h * img.height)),
-        quad: null,
-        detected: false,
-      });
-    }
+    if (saving || !img) return;
+    setSaving(true);
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        try {
+          if (mode === 'perspective') {
+            const absQuad = quad.map((p) => ({
+              x: Math.round(p.x * img.width),
+              y: Math.round(p.y * img.height),
+            }));
+            const xs = absQuad.map((p) => p.x);
+            const ys = absQuad.map((p) => p.y);
+            const minX = Math.min(...xs);
+            const minY = Math.min(...ys);
+            onApply({
+              x: minX,
+              y: minY,
+              w: Math.max(20, Math.max(...xs) - minX),
+              h: Math.max(20, Math.max(...ys) - minY),
+              quad: absQuad,
+              detected: false,
+            });
+          } else {
+            onApply({
+              x: Math.round(box.x * img.width),
+              y: Math.round(box.y * img.height),
+              w: Math.max(20, Math.round(box.w * img.width)),
+              h: Math.max(20, Math.round(box.h * img.height)),
+              quad: null,
+              detected: false,
+            });
+          }
+        } catch (err) {
+          console.error('Crop save error:', err);
+          setSaving(false);
+        }
+      }, 16);
+    });
   };
 
   const cornerLabels = ['TL', 'TR', 'BR', 'BL'];
@@ -312,19 +325,28 @@ export default function InteractiveCropModal({
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <button
             type="button"
+            disabled={saving || actionBusy}
             onClick={() => {
-              const ai = onResetAi();
-              if (ai && img) {
-                setQuad(cropToQuad(ai));
-                setBox({
-                  x: ai.x / img.width,
-                  y: ai.y / img.height,
-                  w: ai.w / img.width,
-                  h: ai.h / img.height,
-                });
-              }
+              if (saving || actionBusy) return;
+              setActionBusy(true);
+              requestAnimationFrame(() => {
+                try {
+                  const ai = onResetAi();
+                  if (ai && img) {
+                    setQuad(cropToQuad(ai));
+                    setBox({
+                      x: ai.x / img.width,
+                      y: ai.y / img.height,
+                      w: ai.w / img.width,
+                      h: ai.h / img.height,
+                    });
+                  }
+                } finally {
+                  setActionBusy(false);
+                }
+              });
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-xs font-bold"
           >
             <Sparkles className="w-3.5 h-3.5 text-indigo-600" /> AI रीसेट
           </button>
@@ -332,24 +354,33 @@ export default function InteractiveCropModal({
           {onUseOriginal && rawImg && (
             <button
               type="button"
+              disabled={saving || actionBusy}
               onClick={() => {
-                const origBounds = onUseOriginal();
-                if (origBounds && rawImg) {
-                  setQuad([
-                    { x: origBounds.x / rawImg.width, y: origBounds.y / rawImg.height },
-                    { x: (origBounds.x + origBounds.w) / rawImg.width, y: origBounds.y / rawImg.height },
-                    { x: (origBounds.x + origBounds.w) / rawImg.width, y: (origBounds.y + origBounds.h) / rawImg.height },
-                    { x: origBounds.x / rawImg.width, y: (origBounds.y + origBounds.h) / rawImg.height },
-                  ]);
-                  setBox({
-                    x: origBounds.x / rawImg.width,
-                    y: origBounds.y / rawImg.height,
-                    w: origBounds.w / rawImg.width,
-                    h: origBounds.h / rawImg.height,
-                  });
-                }
+                if (saving || actionBusy) return;
+                setActionBusy(true);
+                requestAnimationFrame(() => {
+                  try {
+                    const origBounds = onUseOriginal();
+                    if (origBounds && rawImg) {
+                      setQuad([
+                        { x: origBounds.x / rawImg.width, y: origBounds.y / rawImg.height },
+                        { x: (origBounds.x + origBounds.w) / rawImg.width, y: origBounds.y / rawImg.height },
+                        { x: (origBounds.x + origBounds.w) / rawImg.width, y: (origBounds.y + origBounds.h) / rawImg.height },
+                        { x: origBounds.x / rawImg.width, y: (origBounds.y + origBounds.h) / rawImg.height },
+                      ]);
+                      setBox({
+                        x: origBounds.x / rawImg.width,
+                        y: origBounds.y / rawImg.height,
+                        w: origBounds.w / rawImg.width,
+                        h: origBounds.h / rawImg.height,
+                      });
+                    }
+                  } finally {
+                    setActionBusy(false);
+                  }
+                });
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-800 border border-amber-200 text-xs font-bold"
             >
               ओरिजिनल से चुनें
             </button>
@@ -357,10 +388,19 @@ export default function InteractiveCropModal({
 
           <button
             type="button"
+            disabled={saving}
             onClick={handleSave}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#075E54] hover:bg-[#064e46] text-white text-xs font-bold shadow-sm"
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#075E54] hover:bg-[#064e46] disabled:opacity-75 disabled:cursor-not-allowed text-white text-xs font-bold shadow-sm"
           >
-            <Check className="w-4 h-4" /> सेव करें
+            {saving ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" /> सेव हो रहा है...
+              </>
+            ) : (
+              <>
+                <Check className="w-4 h-4" /> सेव करें
+              </>
+            )}
           </button>
         </div>
       </div>

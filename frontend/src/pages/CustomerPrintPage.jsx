@@ -274,11 +274,12 @@ export default function CustomerPrintPage() {
   ]);
 
   useEffect(() => {
+    if (cropModalSide) return;
     const timer = setTimeout(() => {
       regenerateA4();
-    }, 90);
+    }, 60);
     return () => clearTimeout(timer);
-  }, [regenerateA4]);
+  }, [regenerateA4, cropModalSide]);
 
   const handleCardUpload = async (side, file) => {
     if (!file) return;
