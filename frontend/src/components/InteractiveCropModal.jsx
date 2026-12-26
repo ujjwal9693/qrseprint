@@ -17,6 +17,7 @@ export default function InteractiveCropModal({
   onClose,
 }) {
   const containerRef = useRef(null);
+  const loupeRef = useRef(null);
   const [mode, setMode] = useState(initialQuad ? 'perspective' : 'perspective');
 
   const cropToQuad = (c) => {
@@ -62,6 +63,7 @@ export default function InteractiveCropModal({
   const [imgSrc, setImgSrc] = useState(() => (img?.src ? img.src : ''));
   const [saving, setSaving] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [loupePt, setLoupePt] = useState(null);
 
   const imgToDataUrl = (imageObj) => {
     try {
@@ -94,12 +96,63 @@ export default function InteractiveCropModal({
     };
   };
 
+  const isCornerDrag = (dMode) =>
+    dMode && (dMode.startsWith('q') || ['tl', 'tr', 'bl', 'br'].includes(dMode));
+
+  useEffect(() => {
+    if (!loupePt || !img || !loupeRef.current) return;
+    const canvas = loupeRef.current;
+    const ctx = canvas.getContext('2d');
+    const size = canvas.width;
+    const half = size / 2;
+    const zoom = 2.6;
+    const srcSpanW = (img.width * 0.28) / zoom;
+    const srcSpanH = srcSpanW;
+    const cx = loupePt.x * img.width;
+    const cy = loupePt.y * img.height;
+
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, size, size);
+
+    ctx.drawImage(
+      img,
+      cx - srcSpanW / 2,
+      cy - srcSpanH / 2,
+      srcSpanW,
+      srcSpanH,
+      0,
+      0,
+      size,
+      size
+    );
+
+    // Crosshair target at exact corner pixel
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.95)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(half - 12, half);
+    ctx.lineTo(half + 12, half);
+    ctx.moveTo(half, half - 12);
+    ctx.lineTo(half, half + 12);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(half, half, 4, 0, Math.PI * 2);
+    ctx.stroke();
+  }, [loupePt, img]);
+
   const handlePointerDown = (e, dMode) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = getRelPoint(e);
     setDragMode(dMode);
     setStartPt({ x: pt.x, y: pt.y, box: { ...box } });
+    if (isCornerDrag(dMode)) {
+      setLoupePt(pt);
+    }
     if (dMode === 'draw' && mode === 'rect') {
       setBox({ x: pt.x, y: pt.y, w: 0.02, h: 0.02 });
     }
@@ -112,6 +165,7 @@ export default function InteractiveCropModal({
     if (dragMode.startsWith('q')) {
       const idx = parseInt(dragMode.slice(1), 10);
       setQuad((prev) => prev.map((p, i) => (i === idx ? { x: pt.x, y: pt.y } : p)));
+      setLoupePt(pt);
       return;
     }
 
@@ -141,22 +195,29 @@ export default function InteractiveCropModal({
       const nx = Math.max(0, Math.min(b.x + b.w - minSize, b.x + dx));
       const ny = Math.max(0, Math.min(b.y + b.h - minSize, b.y + dy));
       setBox({ x: nx, y: ny, w: b.x + b.w - nx, h: b.y + b.h - ny });
+      setLoupePt({ x: nx, y: ny });
     } else if (dragMode === 'tr') {
       const ny = Math.max(0, Math.min(b.y + b.h - minSize, b.y + dy));
       const nw = Math.max(minSize, Math.min(1 - b.x, b.w + dx));
       setBox({ x: b.x, y: ny, w: nw, h: b.y + b.h - ny });
+      setLoupePt({ x: b.x + nw, y: ny });
     } else if (dragMode === 'bl') {
       const nx = Math.max(0, Math.min(b.x + b.w - minSize, b.x + dx));
       const nh = Math.max(minSize, Math.min(1 - b.y, b.h + dy));
       setBox({ x: nx, y: b.y, w: b.x + b.w - nx, h: nh });
+      setLoupePt({ x: nx, y: b.y + nh });
     } else if (dragMode === 'br') {
       const nw = Math.max(minSize, Math.min(1 - b.x, b.w + dx));
       const nh = Math.max(minSize, Math.min(1 - b.y, b.h + dy));
       setBox({ x: b.x, y: b.y, w: nw, h: nh });
+      setLoupePt({ x: b.x + nw, y: b.y + nh });
     }
   };
 
-  const handlePointerUp = () => setDragMode(null);
+  const handlePointerUp = () => {
+    setDragMode(null);
+    setLoupePt(null);
+  };
 
   const handleSave = () => {
     if (saving || !img) return;
@@ -245,12 +306,22 @@ export default function InteractiveCropModal({
           </div>
         </div>
 
-        <div className="w-full min-h-[220px] shrink-0 bg-slate-900 rounded-2xl overflow-hidden flex items-center justify-center p-2">
+        <div className="relative w-full min-h-[220px] shrink-0 bg-slate-900 rounded-2xl overflow-hidden flex items-center justify-center p-2">
+          {loupePt && (
+            <div
+              className={`absolute top-2.5 z-30 pointer-events-none rounded-full border-2 border-cyan-400 shadow-2xl overflow-hidden bg-slate-950 ${
+                loupePt.x < 0.5 ? 'right-2.5' : 'left-2.5'
+              }`}
+            >
+              <canvas ref={loupeRef} width={96} height={96} className="block w-24 h-24" />
+            </div>
+          )}
           <div
             ref={containerRef}
             onPointerDown={(e) => mode === 'rect' && handlePointerDown(e, 'draw')}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
             className="relative inline-block select-none touch-none max-w-full"
           >
             {imgSrc ? (
