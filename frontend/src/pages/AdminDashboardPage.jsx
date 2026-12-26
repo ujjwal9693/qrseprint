@@ -30,6 +30,7 @@ import {
   Lock,
   EyeOff,
 } from 'lucide-react';
+import { QRCodeCanvas } from 'qrcode.react';
 import { api, API_BASE, resolveFileUrl } from '../utils/api';
 
 function playNotificationBeep() {
@@ -265,6 +266,113 @@ export default function AdminDashboardPage() {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `qrseprint-jobs-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+  };
+
+  const downloadStyledQrPoster = () => {
+    const qrCanvas = document.getElementById('shop-qr-canvas');
+    if (!qrCanvas) return;
+
+    const W = 1000;
+    const H = 1360;
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext('2d');
+
+    const brand = settings?.theme?.primaryColor || '#4f46e5';
+
+    // Background
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, W, H);
+
+    // Top Gradient Header
+    const grad = ctx.createLinearGradient(0, 0, W, 320);
+    grad.addColorStop(0, brand);
+    grad.addColorStop(1, '#0f172a');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.roundRect(40, 40, W - 80, H - 80, 48);
+    ctx.fill();
+
+    // Inner White Standee Card
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.roundRect(70, 250, W - 140, H - 390, 40);
+    ctx.fill();
+
+    // Header Shop Name & Tagline
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 48px sans-serif';
+    ctx.fillText(settings?.shopName || 'QR Se Print', W / 2, 130);
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.font = '600 24px sans-serif';
+    ctx.fillText('SCAN QR  •  UPLOAD FILE  •  INSTANT PRINT', W / 2, 185);
+
+    // "SCAN TO PRINT" Pill
+    ctx.fillStyle = '#eef2ff';
+    ctx.beginPath();
+    ctx.roundRect(W / 2 - 180, 290, 360, 52, 26);
+    ctx.fill();
+    ctx.fillStyle = brand;
+    ctx.font = 'bold 24px sans-serif';
+    ctx.fillText('SCAN TO PRINT HERE', W / 2, 325);
+
+    // Draw QR Code centered
+    const qrSize = 540;
+    const qrX = (W - qrSize) / 2;
+    const qrY = 385;
+    ctx.drawImage(qrCanvas, qrX, qrY, qrSize, qrSize);
+
+    // Corner Accent Brackets around QR
+    ctx.strokeStyle = brand;
+    ctx.lineWidth = 10;
+    ctx.lineCap = 'round';
+    const bLen = 50;
+    const pad = 18;
+    // TL
+    ctx.beginPath();
+    ctx.moveTo(qrX - pad, qrY - pad + bLen);
+    ctx.lineTo(qrX - pad, qrY - pad);
+    ctx.lineTo(qrX - pad + bLen, qrY - pad);
+    ctx.stroke();
+    // TR
+    ctx.beginPath();
+    ctx.moveTo(qrX + qrSize + pad - bLen, qrY - pad);
+    ctx.lineTo(qrX + qrSize + pad, qrY - pad);
+    ctx.lineTo(qrX + qrSize + pad, qrY - pad + bLen);
+    ctx.stroke();
+    // BL
+    ctx.beginPath();
+    ctx.moveTo(qrX - pad, qrY + qrSize + pad - bLen);
+    ctx.lineTo(qrX - pad, qrY + qrSize + pad);
+    ctx.lineTo(qrX - pad + bLen, qrY + qrSize + pad);
+    ctx.stroke();
+    // BR
+    ctx.beginPath();
+    ctx.moveTo(qrX + qrSize + pad - bLen, qrY + qrSize + pad);
+    ctx.lineTo(qrX + qrSize + pad, qrY + qrSize + pad);
+    ctx.lineTo(qrX + qrSize + pad, qrY + qrSize + pad - bLen);
+    ctx.stroke();
+
+    // Steps Footer inside white card
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.fillText('Aadhaar / PAN Auto-Crop  •  PDF Documents', W / 2, 1005);
+    ctx.fillStyle = '#64748b';
+    ctx.font = '600 22px sans-serif';
+    ctx.fillText(`Shop Code: ${qrData?.shopCode || 'QRPRINT01'}   |   ${settings?.phone || ''}`, W / 2, 1055);
+    ctx.fillText(settings?.address || '', W / 2, 1095);
+
+    // Bottom Credit Bar
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    ctx.font = '600 20px sans-serif';
+    ctx.fillText(qrData?.targetUrl || '', W / 2, H - 78);
+
+    const a = document.createElement('a');
+    a.href = c.toDataURL('image/png');
+    a.download = `shop-qr-standee-${qrData?.shopCode || 'QRPRINT01'}.png`;
     a.click();
   };
 
@@ -1131,26 +1239,76 @@ export default function AdminDashboardPage() {
 
             <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center space-y-4">
               <h2 className="font-bold text-lg flex items-center justify-center gap-2">
-                <QrCode className="w-5 h-5 text-indigo-600" /> Your Shop QR Code
+                <QrCode className="w-5 h-5 text-indigo-600" /> Branded Shop QR Standee
               </h2>
               {qrData && (
-                <>
-                  <img
-                    src={qrData.qrDataUrl}
-                    alt="Shop QR"
-                    className="w-52 h-52 mx-auto rounded-2xl border border-slate-200 p-2 bg-white"
-                  />
-                  <p className="text-xs text-slate-500 break-all">{qrData.targetUrl}</p>
-                  <div className="flex justify-center gap-3">
-                    <a
-                      href={qrData.qrDataUrl}
-                      download={`shop-qr-${qrData.shopCode}.png`}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold"
-                    >
-                      <Download className="w-4 h-4" /> Download QR Poster
-                    </a>
+                <div className="max-w-xs mx-auto">
+                  {/* Unique Styled Standee Card */}
+                  <div
+                    className="rounded-3xl p-4 shadow-xl text-white space-y-3"
+                    style={{
+                      background: `linear-gradient(135deg, ${settings?.theme?.primaryColor || '#4f46e5'}, #0f172a)`,
+                    }}
+                  >
+                    <div className="pt-1">
+                      <div className="font-extrabold text-base tracking-tight truncate">
+                        {settings?.shopName || 'QR Se Print'}
+                      </div>
+                      <div className="text-[10px] uppercase tracking-widest text-white/80 font-semibold">
+                        Scan • Upload • Instant Print
+                      </div>
+                    </div>
+
+                    <div className="bg-white rounded-2xl p-4 text-slate-900 space-y-2.5 shadow-inner">
+                      <span
+                        className="inline-block px-3 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider"
+                        style={{
+                          backgroundColor: `${settings?.theme?.primaryColor || '#4f46e5'}18`,
+                          color: settings?.theme?.primaryColor || '#4f46e5',
+                        }}
+                      >
+                        Scan To Print Here
+                      </span>
+
+                      <div className="relative inline-flex items-center justify-center p-2.5 rounded-2xl border-2 border-dashed border-indigo-200 bg-white">
+                        <QRCodeCanvas
+                          id="shop-qr-canvas"
+                          value={qrData.targetUrl}
+                          size={196}
+                          bgColor="#ffffff"
+                          fgColor="#1e1b4b"
+                          level="H"
+                          includeMargin={false}
+                        />
+                        {/* Center Branded Printer Emblem */}
+                        <div
+                          className="absolute w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-md border-2 border-white"
+                          style={{ backgroundColor: settings?.theme?.primaryColor || '#4f46e5' }}
+                        >
+                          <Printer className="w-5 h-5" />
+                        </div>
+                      </div>
+
+                      <div className="text-[11px] font-bold text-slate-700">
+                        Aadhaar • PAN • PDF Print
+                      </div>
+                    </div>
+
+                    <div className="text-[10px] text-white/75 truncate px-2">
+                      {qrData.targetUrl}
+                    </div>
                   </div>
-                </>
+
+                  <div className="flex justify-center gap-2 mt-4">
+                    <button
+                      type="button"
+                      onClick={downloadStyledQrPoster}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm"
+                    >
+                      <Download className="w-4 h-4" /> Download QR Standee Poster
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           </div>
