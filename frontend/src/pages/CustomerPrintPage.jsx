@@ -379,7 +379,6 @@ export default function CustomerPrintPage() {
         setBackImgObj(targetImg);
         setBackOpts(optsObj);
       }
-      setActiveCropSide(side);
       // Open instant crop & preview popup right away so user sees what AI cropped and can save or adjust
       setCropModalSide(side);
     } catch (err) {
@@ -837,7 +836,6 @@ export default function CustomerPrintPage() {
     setFrontOpts({ crop: null, rotate: 0, detected: false, trim: { t: 0, b: 0, l: 0, r: 0 } });
     setBackOpts({ crop: null, rotate: 0, detected: false, trim: { t: 0, b: 0, l: 0, r: 0 } });
     setComposedA4({ dataUrl: '', blob: null });
-    setActiveCropSide(null);
     setPreviewSheetIdx(savedSheets.length + 1);
   };
 
