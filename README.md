@@ -45,6 +45,24 @@ A full-stack MERN application where customers scan a shop's unique QR code, uplo
    VITE_API_URL=http://localhost:5000
    ```
 
+### Step 1.5: Start Python AI Document Cropping Microservice (YOLOv8-Seg + OpenCV + Tesseract)
+> **Optional but Recommended:** When running, uploaded Aadhaar/PAN/Custom cards are automatically segmented via **YOLOv8-Seg**, perspective-warped with **OpenCV**, auto-rotated via **Tesseract OSD**, and glare-reduced via **LAB CLAHE**. (If offline, the app seamlessly falls back to the built-in browser CV engine.)
+
+1. Install **Tesseract OCR** on your OS (for `pytesseract.image_to_osd` auto-rotation).
+2. *(Optional)* Place your custom trained YOLOv8 segmentation weights at:
+   `ai-document-service/models/document_seg.pt`
+   *(If not placed yet, it falls back cleanly to `yolov8n-seg.pt` + OpenCV contour extraction.)*
+3. Create a virtual environment & run FastAPI on port `8000`:
+```bash
+cd ai-document-service
+python -m venv venv
+# Windows PowerShell:
+.\venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+```
+Health check: `http://localhost:8000/health` | Standalone side-by-side uploader UI: `http://localhost:5173/ai-crop`
+
 ### Step 2: Start Backend
 ```bash
 cd backend

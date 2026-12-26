@@ -213,40 +213,74 @@ export default function CustomerPrintPage() {
     if (!file) return;
     setAiAnalyzing(true);
     try {
-      const img = await loadImageFromFile(file);
-      let bounds = autoDetectCardBounds(img, { side, cardPreset });
-      let aiRotate = bounds.autoRotate || 0;
+      const rawImg = await loadImageFromFile(file);
+      let targetImg = rawImg;
+      let bounds = null;
+      let aiRotate = 0;
 
-      // Try optional Gemini Vision AI crop if backend has GEMINI_API_KEY
+      // 1. Try Python FastAPI YOLOv8-Seg + OpenCV + Tesseract + CLAHE microservice via Express
       try {
-        const tmp = document.createElement('canvas');
-        const tw = Math.min(640, img.width);
-        const th = Math.round((img.height / img.width) * tw);
-        tmp.width = tw;
-        tmp.height = th;
-        tmp.getContext('2d').drawImage(img, 0, 0, tw, th);
-        const b64 = tmp.toDataURL('image/jpeg', 0.8).split(',')[1];
-        const { data: aiRes } = await api.post('/public/ai-analyze-card', {
-          imageBase64: b64,
-          mimeType: 'image/jpeg',
-          cardType: printType,
-          side,
-          cardPreset,
+        const aiForm = new FormData();
+        aiForm.append('file', file);
+        aiForm.append('enhance', 'true');
+        const { data: pyRes } = await api.post('/documents/crop', aiForm, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+          timeout: 12000,
         });
-        if (aiRes?.aiAvailable && Array.isArray(aiRes.box) && aiRes.box.length === 4) {
-          const [ymin, xmin, ymax, xmax] = aiRes.box;
-          const ax = Math.max(0, Math.round((xmin / 1000) * img.width));
-          const ay = Math.max(0, Math.round((ymin / 1000) * img.height));
-          const aw = Math.min(img.width - ax, Math.round(((xmax - xmin) / 1000) * img.width));
-          const ah = Math.min(img.height - ay, Math.round(((ymax - ymin) / 1000) * img.height));
-          if (aw > 30 && ah > 30) {
-            bounds = { x: ax, y: ay, w: aw, h: ah, detected: true };
-          }
-          if ([0, 90, 180, 270].includes(aiRes.rotate)) aiRotate = aiRes.rotate;
-          if (aiRes.brightness) setBrightness(aiRes.brightness);
-          if (aiRes.contrast) setContrast(aiRes.contrast);
+        if (pyRes?.ok && pyRes.imageBase64) {
+          const croppedImg = await new Promise((resolve, reject) => {
+            const im = new Image();
+            im.onload = () => resolve(im);
+            im.onerror = reject;
+            im.src = `data:image/jpeg;base64,${pyRes.imageBase64}`;
+          });
+          targetImg = croppedImg;
+          bounds = {
+            x: 0,
+            y: 0,
+            w: croppedImg.width,
+            h: croppedImg.height,
+            quad: null,
+            detected: true,
+          };
         }
       } catch (_) {}
+
+      // 2. Fallback to local browser CV + optional Gemini Vision if Python service is offline
+      if (!bounds) {
+        bounds = autoDetectCardBounds(rawImg, { side, cardPreset });
+        aiRotate = bounds.autoRotate || 0;
+
+        try {
+          const tmp = document.createElement('canvas');
+          const tw = Math.min(640, rawImg.width);
+          const th = Math.round((rawImg.height / rawImg.width) * tw);
+          tmp.width = tw;
+          tmp.height = th;
+          tmp.getContext('2d').drawImage(rawImg, 0, 0, tw, th);
+          const b64 = tmp.toDataURL('image/jpeg', 0.8).split(',')[1];
+          const { data: aiRes } = await api.post('/public/ai-analyze-card', {
+            imageBase64: b64,
+            mimeType: 'image/jpeg',
+            cardType: printType,
+            side,
+            cardPreset,
+          });
+          if (aiRes?.aiAvailable && Array.isArray(aiRes.box) && aiRes.box.length === 4) {
+            const [ymin, xmin, ymax, xmax] = aiRes.box;
+            const ax = Math.max(0, Math.round((xmin / 1000) * rawImg.width));
+            const ay = Math.max(0, Math.round((ymin / 1000) * rawImg.height));
+            const aw = Math.min(rawImg.width - ax, Math.round(((xmax - xmin) / 1000) * rawImg.width));
+            const ah = Math.min(rawImg.height - ay, Math.round(((ymax - ymin) / 1000) * rawImg.height));
+            if (aw > 30 && ah > 30) {
+              bounds = { x: ax, y: ay, w: aw, h: ah, detected: true };
+            }
+            if ([0, 90, 180, 270].includes(aiRes.rotate)) aiRotate = aiRes.rotate;
+            if (aiRes.brightness) setBrightness(aiRes.brightness);
+            if (aiRes.contrast) setContrast(aiRes.contrast);
+          }
+        } catch (_) {}
+      }
 
       const optsObj = {
         crop: bounds,
@@ -258,11 +292,11 @@ export default function CustomerPrintPage() {
 
       if (side === 'front') {
         setFrontFile(file);
-        setFrontImgObj(img);
+        setFrontImgObj(targetImg);
         setFrontOpts(optsObj);
       } else {
         setBackFile(file);
-        setBackImgObj(img);
+        setBackImgObj(targetImg);
         setBackOpts(optsObj);
       }
       setActiveCropSide(side);

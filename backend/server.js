@@ -8,6 +8,7 @@ const path = require('path');
 
 const publicRoutes = require('./routes/publicRoutes');
 const adminRoutes = require('./routes/adminRoutes');
+const documentRoutes = require('./routes/documentRoutes');
 const { seedDefaults } = require('./utils/seed');
 const { uploadDir } = require('./middleware/upload');
 
@@ -80,6 +81,7 @@ app.get('/ping', healthHandler);
 
 app.use('/api/public', publicRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/documents', documentRoutes);
 
 // Global error handler
 app.use((err, req, res, next) => {

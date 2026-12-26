@@ -13,6 +13,14 @@ frontend/dist/
 backend/uploads/*
 !backend/uploads/.gitkeep
 
+# Python AI microservice
+ai-document-service/venv/
+ai-document-service/.venv/
+**/__pycache__/
+*.pyc
+ai-document-service/*.pt
+ai-document-service/models/*.pt
+
 # Logs & OS files
 *.log
 .DS_Store
