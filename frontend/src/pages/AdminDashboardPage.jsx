@@ -673,7 +673,14 @@ export default function AdminDashboardPage() {
                           <strong className="uppercase">{job.printType.replace('_', ' ')}</strong> •{' '}
                           {job.colorMode.toUpperCase()} ({job.copies}×{job.pageCount}pg)
                         </span>
-                        <span className="font-extrabold text-slate-900">₹{job.totalAmount}</span>
+                        <div className="text-right">
+                          <span className="font-extrabold text-slate-900">₹{job.totalAmount}</span>
+                          {job.paymentStatus === 'paid' && job.paymentMethod === 'online' && (
+                            <div className="text-[10px] font-bold text-emerald-700">
+                              PAID ONLINE {job.matchedTransactionId ? `• ${job.matchedTransactionId}` : ''}
+                            </div>
+                          )}
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap gap-2">
@@ -762,10 +769,28 @@ export default function AdminDashboardPage() {
                             </div>
                           </td>
                           <td className="p-3 font-bold">
-                            ₹{job.totalAmount}
-                            <div className="text-[10px] font-normal text-slate-500 uppercase">
-                              {job.paymentMethod} ({job.paymentStatus})
-                            </div>
+                            <div>₹{job.totalAmount}</div>
+                            {job.paymentMethod === 'online' && job.paymentStatus === 'paid' ? (
+                              <div className="mt-1 space-y-0.5">
+                                <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800">
+                                  ✅ PAID ONLINE
+                                </span>
+                                {job.matchedTransactionId && (
+                                  <div className="text-[10px] font-mono text-slate-600">
+                                    TX: {job.matchedTransactionId}
+                                  </div>
+                                )}
+                                {job.matchedUtr && (
+                                  <div className="text-[10px] font-mono text-slate-500">
+                                    UTR: {job.matchedUtr}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="text-[10px] font-normal text-slate-500 uppercase">
+                                {job.paymentMethod} ({job.paymentStatus})
+                              </div>
+                            )}
                           </td>
                           <td className="p-3">
                             <span
@@ -815,7 +840,8 @@ export default function AdminDashboardPage() {
                                 onClick={() => handleCompleteJob(job)}
                                 className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
                               >
-                                <CheckCircle className="w-3.5 h-3.5" /> Mark Paid & Done
+                                <CheckCircle className="w-3.5 h-3.5" />{' '}
+                                {job.paymentStatus === 'paid' ? 'Mark Printed & Done' : 'Mark Paid & Done'}
                               </button>
                             )}
                             <button
