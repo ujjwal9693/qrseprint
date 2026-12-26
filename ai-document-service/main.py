@@ -20,6 +20,15 @@ app.add_middleware(
 )
 
 
+@app.get("/")
+def root():
+    return {
+        "ok": True,
+        "service": "qrseprint-ai-document-service",
+        "endpoints": ["/health", "/api/crop-document", "/docs"],
+    }
+
+
 @app.get("/health")
 def health():
     return {"ok": True, "service": "ai-document-service"}
