@@ -533,6 +533,28 @@ export default function CustomerPrintPage() {
     localStorage.setItem('qrprint_dark', next ? '1' : '0');
   };
 
+  const cardCls = darkMode
+    ? 'bg-slate-900 border-slate-800 text-slate-100 shadow-lg shadow-black/20'
+    : 'bg-white border-slate-200 text-slate-900 shadow-sm';
+  const headingCls = darkMode ? 'text-slate-100' : 'text-slate-800';
+  const subTextCls = darkMode ? 'text-slate-400' : 'text-slate-500';
+  const inputCls = darkMode
+    ? 'bg-slate-800 border-slate-700 text-slate-100 placeholder-slate-400'
+    : 'bg-white border-slate-300 text-slate-900';
+  const optionIdleCls = darkMode
+    ? 'border-slate-700 bg-slate-800/60 text-slate-100 hover:border-slate-600'
+    : 'border-slate-200 bg-white text-slate-900 hover:border-slate-300';
+  const optionActiveCls = darkMode
+    ? 'border-indigo-500 bg-indigo-950/60 text-white'
+    : 'border-indigo-600 bg-indigo-50/60 text-slate-900';
+  const uploadBoxCls = darkMode
+    ? 'border-slate-700 bg-slate-800/40 hover:border-indigo-500 text-slate-200'
+    : 'border-slate-300 bg-slate-50/60 hover:border-indigo-500 text-slate-700';
+  const previewBgCls = darkMode ? 'bg-slate-800/70 border border-slate-700' : 'bg-slate-100';
+  const navBtnCls = darkMode
+    ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100';
+
   return (
     <div className={`min-h-screen flex flex-col ${darkMode ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
       {/* Top Navbar */}
@@ -563,7 +585,7 @@ export default function CustomerPrintPage() {
 
             <button
               onClick={toggleDark}
-              className="p-1.5 rounded-lg border border-slate-200 text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
+              className={`p-1.5 rounded-lg border text-xs transition ${navBtnCls}`}
               title="Toggle Dark Mode"
             >
               {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
@@ -571,7 +593,7 @@ export default function CustomerPrintPage() {
 
             <button
               onClick={() => setLang(lang === 'en' ? 'hi' : 'en')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold hover:bg-slate-100"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${navBtnCls}`}
               title="Switch Language"
             >
               <Languages className="w-3.5 h-3.5" />
@@ -580,13 +602,13 @@ export default function CustomerPrintPage() {
 
             <Link
               to="/track"
-              className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold"
+              className={`hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${navBtnCls}`}
             >
               Track Token
             </Link>
             <Link
               to="/admin"
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-semibold"
+              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${navBtnCls}`}
             >
               Admin
             </Link>
@@ -630,7 +652,13 @@ export default function CustomerPrintPage() {
               </p>
             </div>
             {shop?.queueStats && (
-              <div className="flex items-center gap-2 text-xs font-semibold px-3 py-1.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
+              <div
+                className={`flex items-center gap-2 text-xs font-semibold px-3 py-1.5 rounded-full border ${
+                  darkMode
+                    ? 'bg-indigo-950/70 text-indigo-300 border-indigo-800'
+                    : 'bg-indigo-50 text-indigo-700 border-indigo-100'
+                }`}
+              >
                 <Clock className="w-3.5 h-3.5" />
                 Queue: {shop.queueStats.pendingCount} pending (~{shop.queueStats.estimatedWaitMinutes} min wait)
               </div>
@@ -640,14 +668,18 @@ export default function CustomerPrintPage() {
           {/* Recent Tokens Quick Bar */}
           {recentTokens.length > 0 && (
             <div className="mb-5 flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1 text-slate-500 font-semibold">
+              <span className={`inline-flex items-center gap-1 font-semibold ${subTextCls}`}>
                 <History className="w-3.5 h-3.5" /> Recent Tokens:
               </span>
               {recentTokens.map((tok) => (
                 <Link
                   key={tok}
                   to={`/track/${tok}`}
-                  className="px-2.5 py-1 rounded-full bg-white border border-slate-200 text-indigo-600 font-bold hover:bg-indigo-50"
+                  className={`px-2.5 py-1 rounded-full border font-bold transition ${
+                    darkMode
+                      ? 'bg-slate-900 border-slate-700 text-indigo-300 hover:bg-slate-800'
+                      : 'bg-white border-slate-200 text-indigo-600 hover:bg-indigo-50'
+                  }`}
                 >
                   {tok}
                 </Link>
@@ -659,22 +691,20 @@ export default function CustomerPrintPage() {
             {/* Left Column: Steps 1 & 2 */}
             <div className="lg:col-span-7 space-y-6">
               {/* Step 1: Print Type */}
-              <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                <h3 className="font-bold text-slate-800 mb-3">{t.selectPrintType}</h3>
+              <section className={`rounded-2xl border p-5 ${cardCls}`}>
+                <h3 className={`font-bold mb-3 ${headingCls}`}>{t.selectPrintType}</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {shop?.features?.enableIdCardPrint !== false && (
                     <button
                       type="button"
                       onClick={() => setPrintType('id_card')}
                       className={`p-3.5 rounded-xl border-2 text-left transition ${
-                        printType === 'id_card'
-                          ? 'border-indigo-600 bg-indigo-50/60'
-                          : 'border-slate-200 hover:border-slate-300'
+                        printType === 'id_card' ? optionActiveCls : optionIdleCls
                       }`}
                     >
-                      <CreditCard className="w-6 h-6 text-indigo-600 mb-2" />
+                      <CreditCard className="w-6 h-6 text-indigo-500 mb-2" />
                       <div className="font-bold text-sm">{t.idCardPrint}</div>
-                      <div className="text-xs text-slate-500 mt-0.5">{t.idCardDesc}</div>
+                      <div className={`text-xs mt-0.5 ${subTextCls}`}>{t.idCardDesc}</div>
                     </button>
                   )}
 
@@ -683,25 +713,23 @@ export default function CustomerPrintPage() {
                       type="button"
                       onClick={() => setPrintType('pdf')}
                       className={`p-3.5 rounded-xl border-2 text-left transition ${
-                        printType === 'pdf'
-                          ? 'border-indigo-600 bg-indigo-50/60'
-                          : 'border-slate-200 hover:border-slate-300'
+                        printType === 'pdf' ? optionActiveCls : optionIdleCls
                       }`}
                     >
-                      <FileText className="w-6 h-6 text-indigo-600 mb-2" />
+                      <FileText className="w-6 h-6 text-indigo-500 mb-2" />
                       <div className="font-bold text-sm">{t.pdfPrint}</div>
-                      <div className="text-xs text-slate-500 mt-0.5">{t.pdfDesc}</div>
+                      <div className={`text-xs mt-0.5 ${subTextCls}`}>{t.pdfDesc}</div>
                     </button>
                   )}
                 </div>
               </section>
 
               {/* Step 2: Upload & AI Auto-Crop */}
-              <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+              <section className={`rounded-2xl border p-5 ${cardCls}`}>
                 <div className="flex items-center justify-between mb-3">
-                  <h3 className="font-bold text-slate-800">{t.uploadFiles}</h3>
+                  <h3 className={`font-bold ${headingCls}`}>{t.uploadFiles}</h3>
                   {aiAnalyzing && (
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 animate-pulse">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-500 animate-pulse">
                       <Sparkles className="w-3.5 h-3.5" /> AI Auto-Cropping...
                     </span>
                   )}
@@ -709,9 +737,9 @@ export default function CustomerPrintPage() {
 
                 {printType === 'pdf' ? (
                   <div>
-                    <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 hover:border-indigo-500 rounded-2xl p-6 cursor-pointer bg-slate-50/60 transition">
+                    <label className={`flex flex-col items-center justify-center border-2 border-dashed rounded-2xl p-6 cursor-pointer transition ${uploadBoxCls}`}>
                       <Upload className="w-8 h-8 text-indigo-500 mb-2" />
-                      <span className="font-semibold text-sm text-slate-700">
+                      <span className="font-semibold text-sm">
                         {pdfFile ? pdfFile.name : 'Tap to upload PDF or Image'}
                       </span>
                       <span className="text-xs text-slate-400 mt-1">PDF, JPG, PNG up to 25MB</span>
@@ -769,6 +797,8 @@ export default function CustomerPrintPage() {
                             className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
                               cardPreset === preset.id
                                 ? 'bg-indigo-600 text-white border-indigo-600'
+                                : darkMode
+                                ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
                                 : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                             }`}
                           >
@@ -780,10 +810,10 @@ export default function CustomerPrintPage() {
 
                     <div className={`grid grid-cols-1 ${printType === 'id_card' && cardPreset !== 'pan' ? 'sm:grid-cols-2' : ''} gap-3`}>
                       {/* Front Upload */}
-                      <div className="border-2 border-dashed border-slate-300 rounded-2xl p-4 bg-slate-50/60 text-center">
+                      <div className={`border-2 border-dashed rounded-2xl p-4 text-center ${uploadBoxCls}`}>
                         <label className="cursor-pointer block">
                           <Upload className="w-6 h-6 text-indigo-500 mx-auto mb-1.5" />
-                          <div className="text-xs font-bold text-slate-700">
+                          <div className="text-xs font-bold">
                             {cardPreset === 'pan' ? 'PAN Card (Single Side)' : 'Front Side'}
                           </div>
                           <div className="text-[11px] text-slate-400 truncate mt-0.5">
@@ -839,10 +869,10 @@ export default function CustomerPrintPage() {
 
                       {/* Back Upload (hidden for single-side PAN card) */}
                       {printType === 'id_card' && cardPreset !== 'pan' && (
-                        <div className="border-2 border-dashed border-slate-300 rounded-2xl p-4 bg-slate-50/60 text-center">
+                        <div className={`border-2 border-dashed rounded-2xl p-4 text-center ${uploadBoxCls}`}>
                           <label className="cursor-pointer block">
                             <Upload className="w-6 h-6 text-indigo-500 mx-auto mb-1.5" />
-                            <div className="text-xs font-bold text-slate-700">Back Side (Optional)</div>
+                            <div className="text-xs font-bold">Back Side (Optional)</div>
                             <div className="text-[11px] text-slate-400 truncate mt-0.5">
                               {backFile ? backFile.name : 'Tap to choose image'}
                             </div>
@@ -1020,21 +1050,19 @@ export default function CustomerPrintPage() {
               </section>
 
               {/* Print Options & Customer Info */}
-              <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-                <h3 className="font-bold text-slate-800">{t.printSettings}</h3>
+              <section className={`rounded-2xl border p-5 space-y-4 ${cardCls}`}>
+                <h3 className={`font-bold ${headingCls}`}>{t.printSettings}</h3>
 
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
                     onClick={() => setColorMode('bw')}
                     className={`p-3 rounded-xl border-2 text-left transition ${
-                      colorMode === 'bw'
-                        ? 'border-indigo-600 bg-indigo-50/50'
-                        : 'border-slate-200'
+                      colorMode === 'bw' ? optionActiveCls : optionIdleCls
                     }`}
                   >
                     <div className="font-bold text-sm">{t.bwLabel}</div>
-                    <div className="text-xs text-slate-500">
+                    <div className={`text-xs ${subTextCls}`}>
                       ₹{printType === 'id_card' ? shop?.pricing?.idCardSheetBw : shop?.pricing?.bwPerPage} /{' '}
                       {printType === 'id_card' ? 'A4 sheet' : 'page'}
                     </div>
@@ -1044,13 +1072,11 @@ export default function CustomerPrintPage() {
                     type="button"
                     onClick={() => setColorMode('color')}
                     className={`p-3 rounded-xl border-2 text-left transition ${
-                      colorMode === 'color'
-                        ? 'border-indigo-600 bg-indigo-50/50'
-                        : 'border-slate-200'
+                      colorMode === 'color' ? optionActiveCls : optionIdleCls
                     }`}
                   >
                     <div className="font-bold text-sm">{t.colorLabel}</div>
-                    <div className="text-xs text-slate-500">
+                    <div className={`text-xs ${subTextCls}`}>
                       ₹{printType === 'id_card' ? shop?.pricing?.idCardSheetColor : shop?.pricing?.colorPerPage} /{' '}
                       {printType === 'id_card' ? 'A4 sheet' : 'page'}
                     </div>
@@ -1124,14 +1150,14 @@ export default function CustomerPrintPage() {
                     placeholder="Your Name (e.g. Rahul)"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    className="px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className={`px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 ${inputCls}`}
                   />
                   <input
                     type="tel"
                     placeholder={`Phone ${shop?.features?.requireCustomerPhone ? '(Required)' : '(Optional)'}`}
                     value={customerPhone}
                     onChange={(e) => setCustomerPhone(e.target.value)}
-                    className="px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className={`px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 ${inputCls}`}
                   />
                 </div>
                 <input
@@ -1139,7 +1165,7 @@ export default function CustomerPrintPage() {
                   placeholder="Special note for shopkeeper (optional)"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className={`w-full px-3.5 py-2 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 ${inputCls}`}
                 />
               </section>
             </div>
@@ -1147,15 +1173,19 @@ export default function CustomerPrintPage() {
             {/* Right Column: Live A4 Preview & Payment */}
             <div className="lg:col-span-5 space-y-6">
               {/* Live A4 Preview */}
-              <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+              <section className={`rounded-2xl border p-5 ${cardCls}`}>
                 <div className="flex items-center justify-between mb-3">
-                  <h3 className="font-bold text-slate-800">{t.previewTitle}</h3>
-                  <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
+                  <h3 className={`font-bold ${headingCls}`}>{t.previewTitle}</h3>
+                  <span
+                    className={`text-[11px] px-2 py-0.5 rounded font-semibold ${
+                      darkMode ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
                     A4 (210×297mm)
                   </span>
                 </div>
 
-                <div className="bg-slate-100 rounded-xl p-4 flex items-center justify-center min-h-[280px]">
+                <div className={`rounded-xl p-4 flex items-center justify-center min-h-[280px] ${previewBgCls}`}>
                   {printType === 'pdf' ? (
                     pdfPreviewUrl ? (
                       <div className="bg-white shadow-md rounded overflow-hidden max-w-[220px] border border-slate-200">
@@ -1188,7 +1218,7 @@ export default function CustomerPrintPage() {
               </section>
 
               {/* Coupon & Payment */}
-              <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+              <section className={`rounded-2xl border p-5 space-y-4 ${cardCls}`}>
                 {shop?.features?.allowCoupons && (
                   <div>
                     <div className="flex gap-2">
@@ -1199,20 +1229,22 @@ export default function CustomerPrintPage() {
                           placeholder="Coupon code (try WELCOME10)"
                           value={couponCode}
                           onChange={(e) => setCouponCode(e.target.value)}
-                          className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-sm uppercase"
+                          className={`w-full pl-9 pr-3 py-2 rounded-xl border text-sm uppercase ${inputCls}`}
                         />
                       </div>
                       <button
                         type="button"
                         onClick={handleApplyCoupon}
-                        className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+                        className={`px-4 py-2 rounded-xl text-xs font-semibold ${
+                          darkMode ? 'bg-indigo-600 hover:bg-indigo-700 text-white' : 'bg-slate-900 text-white hover:bg-slate-800'
+                        }`}
                       >
                         Apply
                       </button>
                     </div>
-                    {couponError && <p className="text-xs text-rose-600 mt-1">{couponError}</p>}
+                    {couponError && <p className="text-xs text-rose-500 mt-1">{couponError}</p>}
                     {appliedCoupon && (
-                      <p className="text-xs text-emerald-600 font-semibold mt-1">
+                      <p className="text-xs text-emerald-500 font-semibold mt-1">
                         Coupon {appliedCoupon.code} applied! Saved ₹{appliedCoupon.discountAmount}
                       </p>
                     )}
@@ -1221,14 +1253,14 @@ export default function CustomerPrintPage() {
 
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <h3 className="font-bold text-slate-800 text-sm">{t.paymentTitle}</h3>
-                    <Link to="/payment-info" className="text-xs text-indigo-600 hover:underline">
+                    <h3 className={`font-bold text-sm ${headingCls}`}>{t.paymentTitle}</h3>
+                    <Link to="/payment-info" className="text-xs text-indigo-500 hover:underline">
                       Payment Info
                     </Link>
                   </div>
 
                   <div className="space-y-2">
-                    <label className="flex items-center justify-between p-3 rounded-xl border-2 border-indigo-600 bg-indigo-50/50 cursor-pointer">
+                    <label className={`flex items-center justify-between p-3 rounded-xl border-2 cursor-pointer ${optionActiveCls}`}>
                       <div className="flex items-center gap-2.5">
                         <input
                           type="radio"
@@ -1238,7 +1270,7 @@ export default function CustomerPrintPage() {
                           onChange={() => setPaymentMethod('cash')}
                           className="accent-indigo-600"
                         />
-                        <Banknote className="w-5 h-5 text-emerald-600" />
+                        <Banknote className="w-5 h-5 text-emerald-500" />
                         <span className="text-sm font-semibold">{t.cashPay}</span>
                       </div>
                       <span className="text-xs font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
@@ -1249,7 +1281,9 @@ export default function CustomerPrintPage() {
                     <label
                       className={`flex items-center justify-between p-3 rounded-xl border-2 ${
                         shop?.paymentGateway?.onlineEnabled
-                          ? 'border-slate-200 cursor-pointer hover:border-indigo-300'
+                          ? `${optionIdleCls} cursor-pointer`
+                          : darkMode
+                          ? 'border-slate-800 bg-slate-800/40 text-slate-400 cursor-not-allowed'
                           : 'border-slate-200 bg-slate-50 opacity-70 cursor-not-allowed'
                       }`}
                     >
@@ -1276,24 +1310,24 @@ export default function CustomerPrintPage() {
                 </div>
 
                 {/* Price Breakdown */}
-                <div className="border-t border-slate-100 pt-3 space-y-1.5 text-sm">
-                  <div className="flex justify-between text-slate-500">
+                <div className={`border-t pt-3 space-y-1.5 text-sm ${darkMode ? 'border-slate-800' : 'border-slate-100'}`}>
+                  <div className={`flex justify-between ${subTextCls}`}>
                     <span>Subtotal</span>
                     <span>₹{subtotal}</span>
                   </div>
                   {discount > 0 && (
-                    <div className="flex justify-between text-emerald-600">
+                    <div className="flex justify-between text-emerald-500">
                       <span>Coupon Discount</span>
                       <span>-₹{discount}</span>
                     </div>
                   )}
                   {bulkDiscount > 0 && (
-                    <div className="flex justify-between text-emerald-600">
+                    <div className="flex justify-between text-emerald-500">
                       <span>Bulk Print Discount ({shop?.pricing?.bulkDiscountPercent}% off)</span>
                       <span>-₹{bulkDiscount}</span>
                     </div>
                   )}
-                  <div className="flex justify-between text-lg font-extrabold text-slate-900 pt-1">
+                  <div className={`flex justify-between text-lg font-extrabold pt-1 ${headingCls}`}>
                     <span>Total Payable</span>
                     <span>₹{finalTotal}</span>
                   </div>
