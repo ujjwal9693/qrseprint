@@ -165,10 +165,11 @@ export default function CustomerPrintPage() {
       pan: 'PAN CARD (85.6mm × 54mm)',
       voter: 'VOTER ID (85.6mm × 54mm)',
       driving: 'DRIVING LICENSE (85.6mm × 54mm)',
-      custom: 'ID CARD (85.6mm × 54mm)',
+      custom: 'CUSTOM DOCUMENT (AUTO-FIT ON A4)',
     };
     const res = await composeA4Sheet({
       printType,
+      cardPreset,
       frontImg: frontImgObj,
       backImg: backImgObj,
       frontOpts: {

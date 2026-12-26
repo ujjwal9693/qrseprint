@@ -656,36 +656,60 @@ function renderProcessedCard(img, options = {}) {
     contrast = 100,
     enhanceScan = true,
     bwMode = false,
+    preserveAspect = false,
+    maxOutW = CARD_WIDTH_PX,
+    maxOutH = CARD_HEIGHT_PX,
   } = options;
 
+  let outW = CARD_WIDTH_PX;
+  let outH = CARD_HEIGHT_PX;
+
+  if (preserveAspect) {
+    let srcW = crop.w || img.width;
+    let srcH = crop.h || img.height;
+    if (Array.isArray(quad) && quad.length === 4) {
+      const wTop = Math.hypot(quad[1].x - quad[0].x, quad[1].y - quad[0].y);
+      const wBot = Math.hypot(quad[2].x - quad[3].x, quad[2].y - quad[3].y);
+      const hLeft = Math.hypot(quad[3].x - quad[0].x, quad[3].y - quad[0].y);
+      const hRight = Math.hypot(quad[2].x - quad[1].x, quad[2].y - quad[1].y);
+      srcW = Math.max(20, (wTop + wBot) / 2);
+      srcH = Math.max(20, (hLeft + hRight) / 2);
+    }
+    const isRotated90 = rotate % 180 !== 0;
+    const effW = isRotated90 ? srcH : srcW;
+    const effH = isRotated90 ? srcW : srcH;
+    const scale = Math.min(maxOutW / effW, maxOutH / effH);
+    outW = Math.max(40, Math.round(effW * scale));
+    outH = Math.max(40, Math.round(effH * scale));
+  }
+
   const c = document.createElement('canvas');
-  c.width = CARD_WIDTH_PX;
-  c.height = CARD_HEIGHT_PX;
+  c.width = outW;
+  c.height = outH;
   const ctx = c.getContext('2d');
 
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, c.width, c.height);
 
   if (Array.isArray(quad) && quad.length === 4) {
-    // Perspective warp first into temporary flat canvas, then apply rotation/flip if needed
+    const isRotated90 = rotate % 180 !== 0;
+    const flatW = isRotated90 ? outH : outW;
+    const flatH = isRotated90 ? outW : outH;
     const flat = document.createElement('canvas');
-    flat.width = CARD_WIDTH_PX;
-    flat.height = CARD_HEIGHT_PX;
-    drawPerspectiveQuad(flat.getContext('2d'), img, quad, CARD_WIDTH_PX, CARD_HEIGHT_PX);
+    flat.width = flatW;
+    flat.height = flatH;
+    drawPerspectiveQuad(flat.getContext('2d'), img, quad, flatW, flatH);
 
     ctx.save();
     ctx.translate(c.width / 2, c.height / 2);
     ctx.rotate((rotate * Math.PI) / 180);
     if (flipH) ctx.scale(-1, 1);
-    const isRotated90 = rotate % 180 !== 0;
-    const tw = isRotated90 ? CARD_HEIGHT_PX : CARD_WIDTH_PX;
-    const th = isRotated90 ? CARD_WIDTH_PX : CARD_HEIGHT_PX;
-    ctx.drawImage(flat, -tw / 2, -th / 2, tw, th);
+    ctx.drawImage(flat, -flatW / 2, -flatH / 2, flatW, flatH);
     ctx.restore();
   } else {
     const isRotated90 = rotate % 180 !== 0;
-    const targetW = isRotated90 ? CARD_HEIGHT_PX : CARD_WIDTH_PX;
-    const targetH = isRotated90 ? CARD_WIDTH_PX : CARD_HEIGHT_PX;
+    const targetW = isRotated90 ? outH : outW;
+    const targetH = isRotated90 ? outW : outH;
 
     ctx.save();
     ctx.translate(c.width / 2, c.height / 2);
@@ -722,6 +746,7 @@ function renderProcessedCard(img, options = {}) {
  */
 export async function composeA4Sheet({
   printType = 'id_card',
+  cardPreset = 'aadhaar',
   frontImg,
   backImg,
   frontOpts = {},
@@ -783,12 +808,40 @@ export async function composeA4Sheet({
         ctx.strokeStyle = '#94a3b8';
         ctx.setLineDash([8, 6]);
         ctx.lineWidth = 1.5;
-        ctx.strokeRect(x - 2, y - 2, CARD_WIDTH_PX + 4, CARD_HEIGHT_PX + 4);
+        ctx.strokeRect(x - 2, y - 2, cardCanvas.width + 4, cardCanvas.height + 4);
         ctx.restore();
       }
     };
 
-    if (layout === 'side_by_side' && frontImg && backImg) {
+    const isCustom = cardPreset === 'custom';
+    if (isCustom) {
+      // Custom Document / Marksheet / Passbook: preserve natural aspect ratio & fill A4 nicely
+      const hasBoth = Boolean(frontImg && backImg);
+      const maxW = hasBoth && layout === 'side_by_side' ? Math.round((A4_WIDTH_PX - 150) / 2) : A4_WIDTH_PX - 100;
+      const maxH = hasBoth && layout !== 'side_by_side' ? Math.round((A4_HEIGHT_PX - 220) / 2) : A4_HEIGHT_PX - 160;
+
+      if (hasBoth && layout === 'side_by_side') {
+        const frontC = renderProcessedCard(frontImg, { ...frontOpts, bwMode, enhanceScan, preserveAspect: true, maxOutW: maxW, maxOutH: maxH });
+        const backC = renderProcessedCard(backImg, { ...backOpts, bwMode, enhanceScan, preserveAspect: true, maxOutW: maxW, maxOutH: maxH });
+        const gap = 40;
+        const startX = Math.round((A4_WIDTH_PX - (frontC.width + backC.width + gap)) / 2);
+        drawCardWithMarks(frontC, startX, 80);
+        drawCardWithMarks(backC, startX + frontC.width + gap, 80);
+      } else {
+        let curY = 80;
+        if (frontImg) {
+          const frontC = renderProcessedCard(frontImg, { ...frontOpts, bwMode, enhanceScan, preserveAspect: true, maxOutW: maxW, maxOutH: maxH });
+          const x = Math.round((A4_WIDTH_PX - frontC.width) / 2);
+          drawCardWithMarks(frontC, x, curY);
+          curY += frontC.height + 50;
+        }
+        if (backImg) {
+          const backC = renderProcessedCard(backImg, { ...backOpts, bwMode, enhanceScan, preserveAspect: true, maxOutW: maxW, maxOutH: maxH });
+          const x = Math.round((A4_WIDTH_PX - backC.width) / 2);
+          drawCardWithMarks(backC, x, curY);
+        }
+      }
+    } else if (layout === 'side_by_side' && frontImg && backImg) {
       const gap = 48;
       const startX = Math.round((A4_WIDTH_PX - (CARD_WIDTH_PX * 2 + gap)) / 2);
       const y = 140;
