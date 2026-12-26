@@ -209,6 +209,49 @@ def correct_orientation(image: np.ndarray) -> Tuple[np.ndarray, int]:
     return image, 0
 
 
+def deskew_by_text_lines(image: np.ndarray, max_angle: float = 8.0) -> np.ndarray:
+    """
+    Fine-tune deskew (-8 deg to +8 deg) using horizontal projection variance
+    of text lines and divider borders so the card is 100% straight.
+    """
+    h, w = image.shape[:2]
+    small_w = 240
+    scale = small_w / max(1, w)
+    small = cv2.resize(image, (small_w, max(1, int(h * scale))))
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    # Invert so dark text/lines become bright signal
+    inv = 255 - gray
+    _, thresh = cv2.threshold(inv, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+    sh, sw = thresh.shape[:2]
+    center = (sw / 2.0, sh / 2.0)
+    best_angle = 0.0
+    best_score = -1.0
+
+    # Coarse + fine search from -max_angle to +max_angle
+    for angle in np.arange(-max_angle, max_angle + 0.25, 0.5):
+        M = cv2.getRotationMatrix2D(center, float(angle), 1.0)
+        rotated = cv2.warpAffine(thresh, M, (sw, sh), flags=cv2.INTER_NEAREST, borderValue=0)
+        row_sums = np.sum(rotated, axis=1, dtype=np.float64)
+        score = float(np.var(row_sums))
+        if score > best_score:
+            best_score = score
+            best_angle = float(angle)
+
+    if abs(best_angle) < 0.4:
+        return image
+
+    full_center = (w / 2.0, h / 2.0)
+    M_full = cv2.getRotationMatrix2D(full_center, best_angle, 1.0)
+    return cv2.warpAffine(
+        image,
+        M_full,
+        (w, h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+
+
 def apply_clahe_enhance(image: np.ndarray) -> np.ndarray:
     """Apply mild CLAHE contrast balancing on L-channel in LAB space to reduce glare."""
     lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
@@ -255,6 +298,7 @@ def process_document_bytes(image_bytes: bytes, enhance: bool = True) -> dict:
         cropped = image
 
     cropped, rotation_applied = correct_orientation(cropped)
+    cropped = deskew_by_text_lines(cropped, max_angle=8.0)
 
     if enhance:
         cropped = apply_clahe_enhance(cropped)
