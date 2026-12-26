@@ -274,10 +274,10 @@ export default function AdminDashboardPage() {
     a.click();
   };
 
-  const downloadShopConnectorBat = () => {
+  const getShopConnectorPsScript = () => {
     const backendUrl = API_BASE;
     const bridgeKey = 'qrprint_bridge_key';
-    const psScript = [
+    return [
       `$Backend = '${backendUrl}'`,
       `$Key = '${bridgeKey}'`,
       `$Headers = @{ 'x-bridge-key' = $Key }`,
@@ -319,22 +319,22 @@ export default function AdminDashboardPage() {
       `  Start-Sleep -Seconds 3`,
       `}`,
     ].join('\r\n');
+  };
 
-    const encodedPs = btoa(unescape(encodeURIComponent(psScript)));
-    const batContent = [
-      '@echo off',
-      'title QR Se Print - Shop Printer Connector',
-      'echo Starting QR Se Print Shop Printer Connector (No Python/Node needed)...',
-      `powershell -NoProfile -ExecutionPolicy Bypass -Command "[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${encodedPs}')) | Invoke-Expression"`,
-      'pause',
-    ].join('\r\n');
+  const copyShopConnectorCommand = () => {
+    const ps = getShopConnectorPsScript().replace(/\r\n/g, '; ');
+    navigator.clipboard?.writeText(ps);
+    showToast('Copied! Open PowerShell on Shop PC, paste (Ctrl+V) and press Enter.');
+  };
 
-    const blob = new Blob([batContent], { type: 'application/bat' });
+  const downloadShopConnectorBat = () => {
+    // Plain .ps1 file (avoids Windows Defender/SmartScreen Base64 .bat blocks)
+    const blob = new Blob([getShopConnectorPsScript()], { type: 'text/plain;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'qrseprint-shop-connector.bat';
+    a.download = 'qrseprint-shop-connector.ps1';
     a.click();
-    showToast('Downloaded! Double-click qrseprint-shop-connector.bat on your Shop PC.');
+    showToast('Downloaded qrseprint-shop-connector.ps1! Right-click -> Run with PowerShell.');
   };
 
   const downloadStyledQrPoster = () => {
@@ -1244,10 +1244,17 @@ export default function AdminDashboardPage() {
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     type="button"
+                    onClick={copyShopConnectorCommand}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
+                  >
+                    Copy PowerShell Command (Recommended)
+                  </button>
+                  <button
+                    type="button"
                     onClick={downloadShopConnectorBat}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
                   >
-                    <Download className="w-3.5 h-3.5" /> Download Shop PC Connector (.bat)
+                    <Download className="w-3.5 h-3.5" /> Download .ps1 Script
                   </button>
                   {settings.printer?.bridgeConnected && (
                     <button
@@ -1267,7 +1274,7 @@ export default function AdminDashboardPage() {
                   )}
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  <strong>New Shop Laptop Setup:</strong> Bas <code>qrseprint-shop-connector.bat</code> download karke double-click karein (kuch bhi Python/Node install nahi karna padega) — us laptop ke saare printers yahan automatically aa jayenge!
+                  <strong>No Access Denied / No Admin Needed:</strong> <code>Copy PowerShell Command</code> dabayein → Shop PC par <strong>Win + X → Terminal / PowerShell</strong> kholein → Paste (<code>Ctrl+V</code>) karke Enter dabayein!
                 </p>
               </div>
 
