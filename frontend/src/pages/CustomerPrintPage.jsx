@@ -275,16 +275,24 @@ export default function CustomerPrintPage() {
       let bounds = null;
       let aiRotate = 0;
 
-      // 1. Try Python FastAPI YOLOv8-Seg + OpenCV + Tesseract + CLAHE microservice via Express
+      // 1. Try Python FastAPI OpenCV + Tesseract + CLAHE microservice via Express
+      // Pre-resize large mobile camera photos to max 1200px JPEG (~180KB) so mobile & desktop behave identically & fast
       try {
+        const tmpAi = document.createElement('canvas');
+        const aiScale = Math.min(1, 1200 / Math.max(rawImg.width, rawImg.height));
+        tmpAi.width = Math.max(1, Math.round(rawImg.width * aiScale));
+        tmpAi.height = Math.max(1, Math.round(rawImg.height * aiScale));
+        tmpAi.getContext('2d').drawImage(rawImg, 0, 0, tmpAi.width, tmpAi.height);
+        const aiBlob = await new Promise((res) => tmpAi.toBlob(res, 'image/jpeg', 0.92));
+
         const aiForm = new FormData();
-        aiForm.append('file', file);
+        aiForm.append('file', aiBlob || file, 'upload.jpg');
         aiForm.append('enhance', 'true');
         aiForm.append('side', side);
         aiForm.append('cardPreset', cardPreset);
         const { data: pyRes } = await api.post('/documents/crop', aiForm, {
           headers: { 'Content-Type': 'multipart/form-data' },
-          timeout: 12000,
+          timeout: 18000,
         });
         if (pyRes?.ok && pyRes.imageBase64) {
           const croppedImg = await new Promise((resolve, reject) => {

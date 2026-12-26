@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -6,8 +7,6 @@ using System.Drawing.Printing;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
-using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -24,15 +23,26 @@ namespace QRSePrintConnector
             "QRSePrint"
         );
         private static readonly string ConfigFile = Path.Combine(ConfigDir, "config.txt");
+        private static readonly string LogFile = Path.Combine(ConfigDir, "connector.log");
         private static string BackendUrl = "";
         private static readonly string BridgeKey = "qrprint_bridge_key";
         private static NotifyIcon TrayIcon;
         private static volatile bool Running = true;
 
+        private static void Log(string msg)
+        {
+            try
+            {
+                Directory.CreateDirectory(ConfigDir);
+                File.AppendAllText(LogFile, DateTime.Now.ToString("HH:mm:ss ") + msg + Environment.NewLine);
+            }
+            catch { }
+        }
+
         [STAThread]
         static void Main()
         {
-            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768; // TLS 1.2 / 1.1
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -40,8 +50,14 @@ namespace QRSePrintConnector
             if (string.IsNullOrWhiteSpace(BackendUrl))
                 return;
 
+            Log("Started connector for: " + BackendUrl);
+
             var menu = new ContextMenuStrip();
             menu.Items.Add("Sync Printers Now", null, (s, e) => ThreadPool.QueueUserWorkItem(_ => RegisterPrinters(true)));
+            menu.Items.Add("Open Log File", null, (s, e) =>
+            {
+                try { if (File.Exists(LogFile)) Process.Start("notepad.exe", LogFile); } catch { }
+            });
             menu.Items.Add("Change Backend URL", null, (s, e) =>
             {
                 string next = PromptUrl(BackendUrl);
@@ -158,10 +174,14 @@ namespace QRSePrintConnector
                     wc.UploadString(BackendUrl + "/api/admin/bridge/printers", "POST", json);
                 }
 
+                Log("Synced " + list.Count + " printers");
                 if (showTip && TrayIcon != null)
                     TrayIcon.ShowBalloonTip(2000, "Printers Synced", list.Count + " printer(s) synced to Admin Panel.", ToolTipIcon.Info);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Log("RegisterPrinters error: " + ex.Message);
+            }
         }
 
         private static void PollLoop()
@@ -182,9 +202,10 @@ namespace QRSePrintConnector
                     }
 
                     var data = serializer.Deserialize<Dictionary<string, object>>(raw);
-                    if (data != null && data.ContainsKey("jobs") && data["jobs"] is object[])
+                    // JavaScriptSerializer deserializes JSON arrays to ArrayList (IEnumerable), NOT object[]!
+                    if (data != null && data.ContainsKey("jobs") && data["jobs"] is IEnumerable)
                     {
-                        foreach (object item in (object[])data["jobs"])
+                        foreach (object item in (IEnumerable)data["jobs"])
                         {
                             var job = item as Dictionary<string, object>;
                             if (job == null) continue;
@@ -192,7 +213,10 @@ namespace QRSePrintConnector
                         }
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    Log("PollLoop error: " + ex.Message);
+                }
 
                 ticks++;
                 if (ticks % 20 == 0) RegisterPrinters(false);
@@ -202,14 +226,16 @@ namespace QRSePrintConnector
 
         private static void ProcessJob(Dictionary<string, object> job)
         {
+            string token = Convert.ToString(job["tokenNumber"]);
             try
             {
                 string id = Convert.ToString(job["_id"]);
-                string token = Convert.ToString(job["tokenNumber"]);
                 string printerName = Convert.ToString(job["printerName"]);
                 int copies = Math.Max(1, Convert.ToInt32(job["copies"]));
                 bool isPdf = Convert.ToBoolean(job["isPdf"]);
                 string proxyPath = Convert.ToString(job["proxyPath"]);
+
+                Log("Processing " + token + " -> " + printerName + " (isPdf=" + isPdf + ")");
 
                 string ext = isPdf ? ".pdf" : ".png";
                 string tmp = Path.Combine(Path.GetTempPath(), "qrprint-" + token + ext);
@@ -248,10 +274,14 @@ namespace QRSePrintConnector
                     wc.UploadString(BackendUrl + "/api/admin/bridge/ack/" + id, "POST", "{}");
                 }
 
+                Log("Printed & Acked " + token);
                 if (TrayIcon != null)
                     TrayIcon.ShowBalloonTip(2000, "Printed " + token, "Sent to " + printerName, ToolTipIcon.Info);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Log("ProcessJob error (" + token + "): " + ex.Message);
+            }
         }
 
         private static void PrintImageSilently(string imagePath, string printerName, int copies)
@@ -262,7 +292,7 @@ namespace QRSePrintConnector
                 if (!string.IsNullOrWhiteSpace(printerName))
                     pd.PrinterSettings.PrinterName = printerName;
                 pd.PrinterSettings.Copies = (short)Math.Min(100, Math.Max(1, copies));
-                pd.PrintController = new StandardPrintController(); // Suppresses print dialog!
+                pd.PrintController = new StandardPrintController();
                 pd.PrintPage += (sender, e) =>
                 {
                     Rectangle m = e.PageBounds;

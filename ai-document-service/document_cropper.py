@@ -261,13 +261,13 @@ def tight_crop_deskewed(image: np.ndarray) -> np.ndarray:
     gx = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
     gy = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
     mag = gx + gy
-    # Ignore faint paper grain (< 45)
-    mag[mag < 45] = 0
+    # Ignore faint paper grain (< 75) so textured paper above/below cards is trimmed cleanly
+    mag[mag < 75] = 0
 
     row_e = np.sum(mag, axis=1)
     col_e = np.sum(mag, axis=0)
-    r_thresh = max(1.0, float(row_e.max()) * 0.08)
-    c_thresh = max(1.0, float(col_e.max()) * 0.08)
+    r_thresh = max(1.0, float(row_e.max()) * 0.14)
+    c_thresh = max(1.0, float(col_e.max()) * 0.12)
 
     y_idx = np.where(row_e >= r_thresh)[0]
     x_idx = np.where(col_e >= c_thresh)[0]
