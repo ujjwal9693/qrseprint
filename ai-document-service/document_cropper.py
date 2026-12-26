@@ -249,7 +249,8 @@ def deskew_by_text_lines(image: np.ndarray, max_angle: float = 10.0) -> np.ndarr
         M_full,
         (w, h),
         flags=cv2.INTER_CUBIC,
-        borderMode=cv2.BORDER_REPLICATE,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(255, 255, 255),
     )
 
 
@@ -410,13 +411,12 @@ def detect_pan_card_quad(image: np.ndarray) -> Optional[np.ndarray]:
     r_i = r.astype(np.int16)
 
     # Sky-blue / cyan PAN card pixels (excludes bright green cloth where G >> B)
-    pan_blue = (b_i > r_i + 10) & (b_i >= g_i - 18) & (b_i > 90)
-    # Include white/light-grey areas (like the QR box) only after closing with blue
+    pan_blue = (b_i > r_i + 6) & (b_i >= g_i - 16) & (b_i > 82)
     mask = (pan_blue.astype(np.uint8)) * 255
 
-    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 25))
+    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (21, 21))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close, iterations=2)
-    k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
+    k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_open, iterations=1)
 
     cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -449,6 +449,17 @@ def process_document_bytes(
             cropped = four_point_transform(image, pan_pts)
             cropped, rotation_applied = correct_orientation(cropped)
             cropped = deskew_by_text_lines(cropped, max_angle=10.0)
+            # Trim any remaining outer green/brown border rows/cols
+            b_c, g_c, r_c = cv2.split(cropped)
+            is_card_px = (b_c.astype(np.int16) >= g_c.astype(np.int16) - 18) | (
+                (r_c.astype(np.int16) > 170) & (g_c.astype(np.int16) > 170) & (b_c.astype(np.int16) > 170)
+            )
+            row_card_ratio = np.mean(is_card_px, axis=1)
+            col_card_ratio = np.mean(is_card_px, axis=0)
+            valid_r = np.where(row_card_ratio > 0.55)[0]
+            valid_c = np.where(col_card_ratio > 0.55)[0]
+            if len(valid_r) > cropped.shape[0] * 0.45 and len(valid_c) > cropped.shape[1] * 0.45:
+                cropped = cropped[valid_r[0] : valid_r[-1] + 1, valid_c[0] : valid_c[-1] + 1]
             if enhance:
                 cropped = apply_clahe_enhance(cropped)
             ok, encoded = cv2.imencode(".jpg", cropped, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
