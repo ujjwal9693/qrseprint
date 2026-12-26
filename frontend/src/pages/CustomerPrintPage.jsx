@@ -163,7 +163,7 @@ export default function CustomerPrintPage() {
         if (data.paid && data.job) {
           setSubmittedJob(data.job);
           setShowPaySuccessAnim(true);
-          setTimeout(() => setShowPaySuccessAnim(false), 3000);
+          setTimeout(() => setShowPaySuccessAnim(false), 4500);
         } else if (data.requiresTransactionId) {
           setRequiresTxId(true);
           setPayVerifyMsg(data.message || 'Multiple same-amount payments found. Enter Transaction ID.');
@@ -193,7 +193,13 @@ export default function CustomerPrintPage() {
     const socket = io(API_BASE);
     const eventName = `job_update_${submittedJob.tokenNumber}`;
     socket.on(eventName, (updatedJob) => {
-      setSubmittedJob(updatedJob);
+      setSubmittedJob((prev) => {
+        if (prev && prev.paymentStatus !== 'paid' && updatedJob?.paymentStatus === 'paid') {
+          setShowPaySuccessAnim(true);
+          setTimeout(() => setShowPaySuccessAnim(false), 4500);
+        }
+        return updatedJob;
+      });
     });
     return () => {
       socket.off(eventName);
@@ -586,16 +592,35 @@ export default function CustomerPrintPage() {
         {/* Payment Success Animation Modal */}
         {showPaySuccessAnim && (
           <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-white rounded-3xl p-8 max-w-sm w-full text-center shadow-2xl space-y-4 animate-bounce-once">
-              <div className="relative mx-auto w-20 h-20 flex items-center justify-center">
-                <span className="absolute inset-0 rounded-full bg-emerald-400/30 animate-ping" />
-                <div className="relative w-20 h-20 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/40">
-                  <CheckCircle2 className="w-11 h-11" />
+            <style>{`
+              @keyframes ndsPopIn {
+                0% { opacity: 0; transform: scale(0.72) translateY(16px); }
+                65% { opacity: 1; transform: scale(1.04) translateY(-2px); }
+                100% { opacity: 1; transform: scale(1) translateY(0); }
+              }
+              @keyframes ndsCheckDraw {
+                0% { stroke-dashoffset: 48; }
+                100% { stroke-dashoffset: 0; }
+              }
+              .nds-pop-in { animation: ndsPopIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+              .nds-check-path { stroke-dasharray: 48; stroke-dashoffset: 48; animation: ndsCheckDraw 0.55s ease-out 0.18s forwards; }
+            `}</style>
+            <div className="nds-pop-in bg-white rounded-3xl p-8 max-w-sm w-full text-center shadow-2xl space-y-4 border border-emerald-100">
+              <div className="relative mx-auto w-24 h-24 flex items-center justify-center">
+                <span className="absolute inset-0 rounded-full bg-emerald-400/35 animate-ping" />
+                <span className="absolute -inset-2 rounded-full border-2 border-emerald-300/60 animate-pulse" />
+                <div className="relative w-20 h-20 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 text-white flex items-center justify-center shadow-xl shadow-emerald-500/40">
+                  <svg viewBox="0 0 36 36" className="w-11 h-11" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round">
+                    <path className="nds-check-path" d="M8 18.5 L15 25.5 L28 11.5" />
+                  </svg>
                 </div>
               </div>
-              <h2 className="text-2xl font-extrabold text-slate-900">Payment Successful!</h2>
+              <div className="inline-block px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-extrabold uppercase tracking-wider">
+                NDS Payment Gateway
+              </div>
+              <h2 className="text-2xl font-black text-slate-900">Payment Successful!</h2>
               <p className="text-sm text-slate-600">
-                Received <strong className="text-emerald-600">₹{submittedJob.totalAmount}</strong> via NDS Payment Gateway
+                Received <strong className="text-emerald-600">₹{submittedJob.totalAmount}</strong> • Order Confirmed
               </p>
               {(submittedJob.matchedTransactionId || submittedJob.matchedUtr) && (
                 <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono text-slate-700">
@@ -606,7 +631,7 @@ export default function CustomerPrintPage() {
               <button
                 type="button"
                 onClick={() => setShowPaySuccessAnim(false)}
-                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md shadow-emerald-500/20 transition"
               >
                 Continue to Order Status
               </button>
@@ -617,7 +642,12 @@ export default function CustomerPrintPage() {
         <div className={`${isOnlineGatewayActive ? 'max-w-4xl' : 'max-w-lg'} mx-auto`}>
           {isOnlineGatewayActive ? (() => {
             const upiId = shop.paymentGateway.upiId.trim();
-            const pn = encodeURIComponent(shop.paymentGateway.merchantName || shop.shopName || 'NDS Print');
+            const displayMerchant =
+              shop?.shopName ||
+              (shop?.paymentGateway?.merchantName && shop.paymentGateway.merchantName !== 'QR Se Print'
+                ? shop.paymentGateway.merchantName
+                : 'Merchant');
+            const pn = encodeURIComponent(displayMerchant);
             const tn = encodeURIComponent(submittedJob.paymentRef || submittedJob.tokenNumber);
             const upiLink = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${pn}&am=${submittedJob.totalAmount}&cu=INR&tn=${tn}`;
 
@@ -632,7 +662,7 @@ export default function CustomerPrintPage() {
                   setSubmittedJob(data.job);
                   setPayVerifyMsg('Payment verified successfully!');
                   setShowPaySuccessAnim(true);
-                  setTimeout(() => setShowPaySuccessAnim(false), 3000);
+                  setTimeout(() => setShowPaySuccessAnim(false), 4500);
                 } else {
                   setRequiresTxId(Boolean(data.requiresTransactionId));
                   setPayVerifyMsg(data.message || 'Payment not confirmed yet. Please wait a moment.');
@@ -660,7 +690,7 @@ export default function CustomerPrintPage() {
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-300">
-                        Paying to {shop?.paymentGateway?.merchantName || shop?.shopName || 'Merchant'}
+                        Paying to {displayMerchant}
                       </p>
                     </div>
                   </div>

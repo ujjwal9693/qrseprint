@@ -45,7 +45,10 @@ function sanitizePublicSettings(doc, pendingCount = 0, activeCoupons = []) {
       onlineEnabled: doc.paymentGateway?.onlineEnabled ?? false,
       provider: doc.paymentGateway?.provider || 'fampay',
       upiId: doc.paymentGateway?.upiId || '',
-      merchantName: doc.paymentGateway?.merchantName || doc.shopName,
+      merchantName:
+        doc.paymentGateway?.merchantName && doc.paymentGateway.merchantName !== 'QR Se Print'
+          ? doc.paymentGateway.merchantName
+          : doc.shopName,
       onlineComingSoonMessage: doc.paymentGateway?.onlineComingSoonMessage,
     },
   };
