@@ -1118,7 +1118,11 @@ export default function CustomerPrintPage() {
                             type="file"
                             accept="image/*"
                             className="hidden"
-                            onChange={(e) => handleCardUpload('front', e.target.files?.[0])}
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = '';
+                              if (f) handleCardUpload('front', f);
+                            }}
                           />
                         </label>
                         {frontImgObj && (
@@ -1161,7 +1165,11 @@ export default function CustomerPrintPage() {
                               type="file"
                               accept="image/*"
                               className="hidden"
-                              onChange={(e) => handleCardUpload('back', e.target.files?.[0])}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                if (f) handleCardUpload('back', f);
+                              }}
                             />
                           </label>
                           {backImgObj && (
@@ -1661,6 +1669,16 @@ export default function CustomerPrintPage() {
         </main>
       )}
       <SiteFooter shop={shop} dark={darkMode} />
+
+      {aiAnalyzing && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white text-slate-900 rounded-2xl p-6 max-w-xs w-full text-center space-y-3 shadow-2xl">
+            <Loader2 className="w-8 h-8 text-indigo-600 animate-spin mx-auto" />
+            <div className="font-bold text-sm">AI Auto-Cropping...</div>
+            <p className="text-xs text-slate-500">Opening crop preview popup in a moment</p>
+          </div>
+        </div>
+      )}
 
       {cropModalSide && (cropModalSide === 'front' ? frontImgObj : backImgObj) && (
         <InteractiveCropModal

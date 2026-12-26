@@ -177,15 +177,20 @@ export default function InteractiveCropModal({
   const cornerLabels = ['TL', 'TR', 'BR', 'BL'];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-6">
-      <div className="bg-white text-slate-900 rounded-3xl max-w-2xl w-full p-4 sm:p-6 space-y-4 shadow-2xl">
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-6 overflow-y-auto">
+      <div className="bg-white text-slate-900 rounded-2xl sm:rounded-3xl max-w-2xl w-full max-h-[94dvh] overflow-y-auto p-4 sm:p-6 space-y-3 sm:space-y-4 shadow-2xl my-auto">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="font-extrabold text-base sm:text-lg">Custom Crop & Perspective Fix</h3>
+            <h3 className="font-extrabold text-base sm:text-lg flex items-center gap-2">
+              <span>AI Crop Preview &amp; Custom Edit</span>
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold">
+                Auto-Cropped
+              </span>
+            </h3>
             <p className="text-xs text-slate-500">
               {mode === 'perspective'
-                ? 'Drag the 4 corner dots (TL, TR, BR, BL) onto the exact 4 corners of your tilted card.'
-                : 'Drag corners to resize or draw a rectangle.'}
+                ? 'Check the cropped area or drag the 4 corner dots (TL, TR, BR, BL), then tap Save.'
+                : 'Drag corners to resize or draw a rectangle, then tap Save.'}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -344,7 +349,7 @@ export default function InteractiveCropModal({
               onClick={handleSave}
               className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
             >
-              <Check className="w-4 h-4" /> Apply Crop
+              <Check className="w-4 h-4" /> Save &amp; Confirm Crop
             </button>
           </div>
         </div>
