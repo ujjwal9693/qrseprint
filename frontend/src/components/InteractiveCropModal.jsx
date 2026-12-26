@@ -61,19 +61,27 @@ export default function InteractiveCropModal({
   const [startPt, setStartPt] = useState({ x: 0, y: 0, box: null });
   const [imgSrc, setImgSrc] = useState(() => (img?.src ? img.src : ''));
 
+  const imgToDataUrl = (imageObj) => {
+    try {
+      const c = document.createElement('canvas');
+      const maxW = 800;
+      const scale = Math.min(1, maxW / Math.max(1, imageObj.width));
+      c.width = Math.max(1, Math.round(imageObj.width * scale));
+      c.height = Math.max(1, Math.round(imageObj.height * scale));
+      c.getContext('2d').drawImage(imageObj, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', 0.88);
+    } catch (_) {
+      return '';
+    }
+  };
+
   useEffect(() => {
     if (!img) return;
     if (img.src) {
       setImgSrc(img.src);
       return;
     }
-    const c = document.createElement('canvas');
-    const maxW = 800;
-    const scale = Math.min(1, maxW / img.width);
-    c.width = Math.round(img.width * scale);
-    c.height = Math.round(img.height * scale);
-    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    setImgSrc(c.toDataURL('image/jpeg', 0.88));
+    setImgSrc(imgToDataUrl(img));
   }, [img]);
 
   const getRelPoint = (e) => {
@@ -237,6 +245,12 @@ export default function InteractiveCropModal({
                 src={imgSrc}
                 alt="Crop Target"
                 draggable={false}
+                onError={() => {
+                  if (img) {
+                    const fallback = imgToDataUrl(img);
+                    if (fallback && fallback !== imgSrc) setImgSrc(fallback);
+                  }
+                }}
                 className="block max-w-full max-h-[50dvh] w-auto h-auto pointer-events-none"
               />
             ) : (

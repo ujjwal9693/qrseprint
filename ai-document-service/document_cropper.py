@@ -79,12 +79,12 @@ def extract_polygon_from_mask(mask: np.ndarray, orig_w: int, orig_h: int) -> Opt
     return order_points(box.astype("float32"))
 
 
-def extract_polygon_opencv_fallback(image: np.ndarray) -> Optional[np.ndarray]:
+def extract_polygon_opencv_fallback(image: np.ndarray, card_preset: str = "aadhaar") -> Optional[np.ndarray]:
     """
     Multi-strategy OpenCV document boundary detector:
     Merges card edges & internal features (text, photo, QR, border) into a solid
-    blob using morphological dilation/closing so white-on-white and laminated cards
-    are reliably isolated, while rejecting outer tables, full sheets, and watermarks.
+    blob using morphological dilation/closing so white-on-white, laminated cards,
+    and cards sitting on an A4 sheet/screenshot are reliably isolated.
     """
     h, w = image.shape[:2]
     target_w = 640.0
@@ -99,9 +99,9 @@ def extract_polygon_opencv_fallback(image: np.ndarray) -> Optional[np.ndarray]:
     enhanced_gray = clahe.apply(gray)
     blurred = cv2.GaussianBlur(enhanced_gray, (5, 5), 0)
 
-    # Strategy A: Sensitive Canny + large closing/dilation to form solid card blob
+    # Strategy A: Sensitive Canny + closing to form solid card blob
     edged_sensitive = cv2.Canny(blurred, 25, 90)
-    k_merge = cv2.getStructuringElement(cv2.MORPH_RECT, (17, 17))
+    k_merge = cv2.getStructuringElement(cv2.MORPH_RECT, (13, 13))
     blob_canny = cv2.morphologyEx(edged_sensitive, cv2.MORPH_CLOSE, k_merge, iterations=2)
 
     # Strategy B: Sobel gradient magnitude + Otsu threshold + closing
@@ -110,17 +110,20 @@ def extract_polygon_opencv_fallback(image: np.ndarray) -> Optional[np.ndarray]:
     mag = cv2.magnitude(gx, gy)
     mag_u8 = np.clip((mag / (mag.max() + 1e-5)) * 255.0, 0, 255).astype(np.uint8)
     _, grad_bin = cv2.threshold(mag_u8, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    k_small = cv2.getStructuringElement(cv2.MORPH_RECT, (13, 13))
+    k_small = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11))
     blob_grad = cv2.morphologyEx(grad_bin, cv2.MORPH_CLOSE, k_small, iterations=2)
+
+    min_area_ratio = 0.015 if card_preset in ("aadhaar", "pan") else 0.04
 
     candidates = []
     for binary in (blob_canny, blob_grad):
-        cnts, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        # RETR_LIST finds both outer cards AND cards sitting inside an A4 sheet/screenshot frame
+        cnts, _ = cv2.findContours(binary, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
         for cnt in cnts:
             hull = cv2.convexHull(cnt)
             area = cv2.contourArea(hull)
             area_ratio = area / total_area
-            if area_ratio < 0.05 or area_ratio > 0.85:
+            if area_ratio < min_area_ratio or area_ratio > 0.85:
                 continue
 
             rect = cv2.minAreaRect(hull)
@@ -133,13 +136,22 @@ def extract_polygon_opencv_fallback(image: np.ndarray) -> Optional[np.ndarray]:
             if rectangularity < 0.60:
                 continue
 
+            # Measure internal edge density inside bounding box so a dense ID card beats a blank A4 sheet!
+            bx, by, bw, bh = cv2.boundingRect(hull)
+            roi_edges = edged_sensitive[by : by + bh, bx : bx + bw]
+            edge_density = float(np.mean(roi_edges > 0)) if roi_edges.size > 0 else 0.0
+            if edge_density < 0.015:
+                continue
+
             ar = max(rw, rh) / max(1.0, min(rw, rh))
-            # Prefer CR80 ID card aspect ratio (~1.586) or A4 (~1.414)
+            # Prefer CR80 ID card aspect ratio (~1.586)
             ar_score = 2.5 if (1.20 <= ar <= 2.05) else (1.0 if ar <= 2.6 else 0.3)
             dist_center = np.hypot((cx / sw) - 0.5, (cy / sh) - 0.5)
             center_score = max(0.2, 1.6 - dist_center * 2.0)
 
-            score = area_ratio * rectangularity * ar_score * center_score
+            # Weight edge_density strongly so dense ID cards on blank A4 pages win over the A4 page frame
+            density_boost = min(0.30, edge_density) * (0.25 + min(0.45, area_ratio))
+            score = density_boost * rectangularity * ar_score * center_score
             candidates.append((score, hull, rect))
 
     if not candidates:
@@ -287,6 +299,84 @@ def tight_crop_deskewed(image: np.ndarray) -> np.ndarray:
     return image[y1:y2, x1:x2]
 
 
+def extract_dense_card_from_sheet(image: np.ndarray, card_preset: str = "aadhaar") -> np.ndarray:
+    """
+    If an ID card (aadhaar/pan) is sitting inside a large white A4 sheet or
+    screenshot, thin 1px sheet borders are ignored via box-blurred edge density
+    and the dense rectangular ID card cluster is isolated.
+    """
+    if card_preset not in ("aadhaar", "pan"):
+        return image
+
+    h, w = image.shape[:2]
+    gray_full = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    white_ratio = float(np.mean(gray_full > 210))
+    if white_ratio < 0.52 and h <= w * 1.15:
+        return image
+
+    target_w = 640.0
+    scale = target_w / max(1, w)
+    small = cv2.resize(image, (int(target_w), max(1, int(h * scale))))
+    sh, sw = small.shape[:2]
+    total_area = float(sw * sh)
+
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    ed = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 30, 100)
+    density = cv2.blur(ed, (25, 25))
+    mask = (density > 20).astype(np.uint8) * 255
+
+    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    best = None
+    best_score = -1.0
+
+    for cnt in cnts:
+        area = cv2.contourArea(cnt)
+        area_ratio = area / total_area
+        if area_ratio < 0.008 or area_ratio > 0.55:
+            continue
+
+        x, y, bw, bh = cv2.boundingRect(cnt)
+        if bw < 35 or bh < 25:
+            continue
+
+        ar = max(bw, bh) / max(1.0, min(bw, bh))
+        # Reject wide UI header bars (ar > 2.35) and square icons
+        if ar < 1.18 or ar > 2.35:
+            continue
+
+        rectangularity = area / max(1.0, float(bw * bh))
+        if rectangularity < 0.52:
+            continue
+
+        roi_density = float(np.mean(density[y : y + bh, x : x + bw]))
+        ar_score = 2.5 if (1.30 <= ar <= 1.95) else 1.2
+        cx = (x + bw * 0.5) / sw
+        cy = (y + bh * 0.5) / sh
+        center_score = max(0.3, 1.5 - np.hypot(cx - 0.5, cy - 0.5) * 1.8)
+
+        score = area_ratio * roi_density * rectangularity * ar_score * center_score
+        if score > best_score:
+            best_score = score
+            best = (x, y, bw, bh)
+
+    if best is None:
+        return image
+
+    bx, by, bw, bh = best
+    if bw > sw * 0.85 and bh > sh * 0.85:
+        return image
+
+    pad_x = max(4, int(bw * 0.02))
+    pad_y = max(4, int(bh * 0.02))
+    x1 = max(0, int((bx - pad_x) / scale))
+    y1 = max(0, int((by - pad_y) / scale))
+    x2 = min(w, int((bx + bw + pad_x) / scale))
+    y2 = min(h, int((by + bh + pad_y) / scale))
+    if (x2 - x1) < 40 or (y2 - y1) < 30:
+        return image
+    return image[y1:y2, x1:x2]
+
+
 def apply_clahe_enhance(image: np.ndarray) -> np.ndarray:
     """Apply mild CLAHE contrast balancing on L-channel in LAB space to reduce glare."""
     lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
@@ -383,6 +473,15 @@ def split_card_by_vertical_borders(image: np.ndarray, side: str = "front") -> Op
     rx2 = min(w, int(x2_px / scale))
     ry1 = max(0, int(y1 / scale))
     ry2 = min(h, int((y2 + 1) / scale))
+    out_w = rx2 - rx1
+    out_h = ry2 - ry1
+    # Reject tall portrait sheets/screenshots (e.g. A4 page with a small card inside)
+    if out_h > out_w * 1.25:
+        return None
+    # Reject mostly blank white sheets (low content density)
+    crop_gray = cv2.cvtColor(image[ry1:ry2, rx1:rx2], cv2.COLOR_BGR2GRAY)
+    if float(np.mean(crop_gray > 235)) > 0.72:
+        return None
     return image[ry1:ry2, rx1:rx2]
 
 
@@ -543,13 +642,14 @@ def process_document_bytes(
             logger.warning("YOLO inference failed (%s), falling back to OpenCV.", exc)
 
     if pts is None:
-        pts = extract_polygon_opencv_fallback(image)
+        pts = extract_polygon_opencv_fallback(image, card_preset=card_preset)
 
     if pts is not None:
         cropped = four_point_transform(image, pts)
     else:
         cropped = image
 
+    cropped = extract_dense_card_from_sheet(cropped, card_preset=card_preset)
     cropped, rotation_applied = correct_orientation(cropped)
     cropped = deskew_by_text_lines(cropped, max_angle=10.0)
     cropped = tight_crop_deskewed(cropped)
