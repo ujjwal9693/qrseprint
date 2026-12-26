@@ -11,6 +11,7 @@ const { requireAdmin, JWT_SECRET } = require('../middleware/auth');
 const { uploadDir } = require('../middleware/upload');
 const { deleteFromStorage } = require('../utils/cloudinaryStorage');
 const { sendTestTelegram } = require('../utils/telegramNotifier');
+const { testFamPayImap } = require('../utils/fampayVerifier');
 
 const router = express.Router();
 
@@ -60,6 +61,7 @@ router.get('/settings', requireAdmin, async (req, res) => {
     delete settings.adminCredentials;
     if (settings.paymentGateway) {
       settings.paymentGateway.apiSecret = maskSecret(settings.paymentGateway.apiSecret);
+      settings.paymentGateway.fampayAppPassword = maskSecret(settings.paymentGateway.fampayAppPassword);
     }
     if (settings.telegram?.botToken) {
       settings.telegram.botToken = maskSecret(settings.telegram.botToken);
@@ -128,6 +130,9 @@ router.put('/settings', requireAdmin, async (req, res) => {
       if (incoming.apiSecret && incoming.apiSecret.startsWith('*')) {
         delete incoming.apiSecret;
       }
+      if (incoming.fampayAppPassword && incoming.fampayAppPassword.startsWith('*')) {
+        delete incoming.fampayAppPassword;
+      }
       settings.paymentGateway = { ...settings.paymentGateway.toObject(), ...incoming };
     }
 
@@ -147,6 +152,7 @@ router.put('/settings', requireAdmin, async (req, res) => {
     delete out.adminCredentials;
     if (out.paymentGateway) {
       out.paymentGateway.apiSecret = maskSecret(out.paymentGateway.apiSecret);
+      out.paymentGateway.fampayAppPassword = maskSecret(out.paymentGateway.fampayAppPassword);
     }
     if (out.telegram?.botToken) {
       out.telegram.botToken = maskSecret(out.telegram.botToken);
@@ -549,6 +555,27 @@ router.post('/cleanup-database', requireAdmin, async (req, res) => {
     res.json({ ok: true, deletedJobs, deletedLogs, deletedOrphans });
   } catch (err) {
     res.status(500).json({ error: 'Database cleanup failed' });
+  }
+});
+
+// Test FamPay linked Gmail IMAP connection
+router.post('/fampay/test', requireAdmin, async (req, res) => {
+  try {
+    const settings = await ShopSettings.findOne();
+    const email = (req.body.fampayEmail || settings?.paymentGateway?.fampayEmail || '').trim();
+    const rawPass = req.body.fampayAppPassword;
+    const appPassword =
+      rawPass && !rawPass.startsWith('*')
+        ? rawPass.trim()
+        : (settings?.paymentGateway?.fampayAppPassword || '').trim();
+
+    if (!email || !appPassword) {
+      return res.status(400).json({ error: 'Enter both FamPay Gmail and Google App Password first' });
+    }
+    const result = await testFamPayImap({ email, appPassword });
+    res.json({ ok: true, totalMessages: result.totalMessages });
+  } catch (err) {
+    res.status(400).json({ error: `Gmail IMAP failed: ${err.message}` });
   }
 });
 

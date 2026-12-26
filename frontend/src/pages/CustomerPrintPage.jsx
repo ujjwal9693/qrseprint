@@ -27,7 +27,11 @@ import {
   Crop,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  ExternalLink,
+  Loader2,
 } from 'lucide-react';
+import { QRCodeCanvas } from 'qrcode.react';
 import SiteFooter from '../components/SiteFooter';
 import InteractiveCropModal from '../components/InteractiveCropModal';
 import { api, API_BASE } from '../utils/api';
@@ -104,6 +108,11 @@ export default function CustomerPrintPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [submittedJob, setSubmittedJob] = useState(null);
+  const [txRefInput, setTxRefInput] = useState('');
+  const [verifyingPay, setVerifyingPay] = useState(false);
+  const [payVerifyMsg, setPayVerifyMsg] = useState('');
+  const [requiresTxId, setRequiresTxId] = useState(false);
+  const [copiedUpi, setCopiedUpi] = useState(false);
 
   const t = translations[lang] || translations.en;
 
@@ -503,6 +512,124 @@ export default function CustomerPrintPage() {
             </div>
           )}
 
+          {/* FamPay / UPI Online Payment Box (QR + Copy UPI ID + Direct App Open + Auto Email Verify) */}
+          {submittedJob.paymentMethod === 'online' &&
+            submittedJob.paymentStatus !== 'paid' &&
+            shop?.paymentGateway?.upiId && (() => {
+              const upiId = shop.paymentGateway.upiId.trim();
+              const pn = encodeURIComponent(shop.paymentGateway.merchantName || shop.shopName || 'QR Se Print');
+              const tn = encodeURIComponent(submittedJob.paymentRef || submittedJob.tokenNumber);
+              const upiLink = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${pn}&am=${submittedJob.totalAmount}&cu=INR&tn=${tn}`;
+
+              const handleVerifyFamPay = async () => {
+                setVerifyingPay(true);
+                setPayVerifyMsg('');
+                try {
+                  const { data } = await api.post(`/public/jobs/${submittedJob.tokenNumber}/verify-fampay`, {
+                    transactionRef: txRefInput,
+                  });
+                  if (data.paid && data.job) {
+                    setSubmittedJob(data.job);
+                    setPayVerifyMsg('Payment verified successfully!');
+                  } else {
+                    setRequiresTxId(Boolean(data.requiresTransactionId));
+                    setPayVerifyMsg(data.message || 'Payment not detected yet.');
+                  }
+                } catch (err) {
+                  setPayVerifyMsg(err.response?.data?.message || 'Verification failed.');
+                } finally {
+                  setVerifyingPay(false);
+                }
+              };
+
+              return (
+                <div className="mt-6 p-4 sm:p-5 rounded-2xl border-2 border-indigo-200 bg-indigo-50/40 text-left space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="font-extrabold text-slate-900 text-sm">Pay ₹{submittedJob.totalAmount} via FamPay / UPI</h3>
+                      <p className="text-[11px] text-slate-500">Scan QR, copy UPI ID, or open your UPI app directly</p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                      PENDING
+                    </span>
+                  </div>
+
+                  {/* Option 1: QR Scanner */}
+                  <div className="bg-white rounded-2xl p-4 border border-slate-200 flex flex-col items-center gap-2">
+                    <QRCodeCanvas value={upiLink} size={172} level="M" includeMargin={false} />
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      Scan with FamPay, GPay, PhonePe, or Paytm
+                    </span>
+                  </div>
+
+                  {/* Option 2: Copy UPI ID */}
+                  <div className="bg-white rounded-xl p-3 border border-slate-200 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-slate-400 uppercase font-bold">FamPay / UPI ID</div>
+                      <div className="font-bold text-slate-900 truncate">{upiId}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(upiId);
+                        setCopiedUpi(true);
+                        setTimeout(() => setCopiedUpi(false), 2000);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-bold inline-flex items-center gap-1 shrink-0"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> {copiedUpi ? 'Copied!' : 'Copy'}
+                    </button>
+                  </div>
+
+                  {/* Option 3: Direct App Open */}
+                  <a
+                    href={upiLink}
+                    className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition"
+                  >
+                    <ExternalLink className="w-4 h-4" /> Open FamPay / UPI App (₹{submittedJob.totalAmount})
+                  </a>
+
+                  {/* Auto-Verify / Transaction ID Match */}
+                  <div className="pt-3 border-t border-indigo-200/70 space-y-2.5">
+                    <label className="block text-[11px] font-bold text-slate-700">
+                      {requiresTxId
+                        ? 'Required: Enter FamPay Transaction ID (FMPIB...) or UTR'
+                        : 'Optional: Enter FamPay Transaction ID (FMPIB...) or UTR'}
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. FMPIB7153187019 or 634259021697"
+                      value={txRefInput}
+                      onChange={(e) => setTxRefInput(e.target.value)}
+                      className={`w-full px-3 py-2 rounded-xl border text-xs bg-white uppercase font-semibold ${
+                        requiresTxId ? 'border-amber-500 ring-2 ring-amber-200' : 'border-slate-300'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleVerifyFamPay}
+                      disabled={verifyingPay}
+                      className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 disabled:opacity-60"
+                    >
+                      {verifyingPay ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                      {verifyingPay ? 'Checking FamPay Email...' : 'I Have Paid — Verify Payment'}
+                    </button>
+                    {payVerifyMsg && (
+                      <p className="text-xs font-semibold text-center text-indigo-700">{payVerifyMsg}</p>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+          {submittedJob.paymentStatus === 'paid' && (
+            <div className="mt-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
+              ✅ Payment Verified (₹{submittedJob.totalAmount})
+              {submittedJob.matchedTransactionId ? ` • TX: ${submittedJob.matchedTransactionId}` : ''}
+              {submittedJob.matchedUtr ? ` • UTR: ${submittedJob.matchedUtr}` : ''}
+            </div>
+          )}
+
           <div className="mt-6 bg-slate-50 rounded-2xl p-4 text-left space-y-2 text-sm">
             <div className="flex justify-between">
               <span className="text-slate-500">Customer</span>
@@ -520,7 +647,9 @@ export default function CustomerPrintPage() {
             </div>
             <div className="flex justify-between">
               <span className="text-slate-500">Payment</span>
-              <span className="font-semibold text-emerald-700">Cash at Counter (₹{submittedJob.totalAmount})</span>
+              <span className="font-semibold text-emerald-700 uppercase">
+                {submittedJob.paymentMethod} • {submittedJob.paymentStatus} (₹{submittedJob.totalAmount})
+              </span>
             </div>
           </div>
 
@@ -1311,7 +1440,11 @@ export default function CustomerPrintPage() {
                   </div>
 
                   <div className="space-y-2">
-                    <label className={`flex items-center justify-between p-3 rounded-xl border-2 cursor-pointer ${optionActiveCls}`}>
+                    <label
+                      className={`flex items-center justify-between p-3 rounded-xl border-2 cursor-pointer ${
+                        paymentMethod === 'cash' ? optionActiveCls : optionIdleCls
+                      }`}
+                    >
                       <div className="flex items-center gap-2.5">
                         <input
                           type="radio"
@@ -1332,7 +1465,7 @@ export default function CustomerPrintPage() {
                     <label
                       className={`flex items-center justify-between p-3 rounded-xl border-2 ${
                         shop?.paymentGateway?.onlineEnabled
-                          ? `${optionIdleCls} cursor-pointer`
+                          ? `${paymentMethod === 'online' ? optionActiveCls : optionIdleCls} cursor-pointer`
                           : darkMode
                           ? 'border-slate-800 bg-slate-800/40 text-slate-400 cursor-not-allowed'
                           : 'border-slate-200 bg-slate-50 opacity-70 cursor-not-allowed'
@@ -1348,10 +1481,16 @@ export default function CustomerPrintPage() {
                           onChange={() => setPaymentMethod('online')}
                           className="accent-indigo-600"
                         />
-                        <Smartphone className="w-5 h-5 text-slate-500" />
-                        <span className="text-sm font-semibold">{t.onlinePay}</span>
+                        <Smartphone className="w-5 h-5 text-indigo-500" />
+                        <span className="text-sm font-semibold">
+                          {shop?.paymentGateway?.onlineEnabled ? 'Online Pay (FamPay / UPI)' : t.onlinePay}
+                        </span>
                       </div>
-                      {!shop?.paymentGateway?.onlineEnabled && (
+                      {shop?.paymentGateway?.onlineEnabled ? (
+                        <span className="text-xs font-bold text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-full">
+                          Instant
+                        </span>
+                      ) : (
                         <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">
                           <Lock className="w-3 h-3" /> {t.comingSoon}
                         </span>

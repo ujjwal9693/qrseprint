@@ -80,11 +80,13 @@ const shopSettingsSchema = new mongoose.Schema(
       onlineEnabled: { type: Boolean, default: false },
       provider: {
         type: String,
-        enum: ['razorpay', 'phonepe', 'upi', 'stripe'],
-        default: 'razorpay',
+        enum: ['fampay', 'razorpay', 'phonepe', 'upi', 'stripe'],
+        default: 'fampay',
       },
       upiId: { type: String, default: '' },
       merchantName: { type: String, default: 'QR Se Print' },
+      fampayEmail: { type: String, default: '' },
+      fampayAppPassword: { type: String, default: '' },
       apiKey: { type: String, default: '' },
       apiSecret: { type: String, default: '' },
       onlineComingSoonMessage: {

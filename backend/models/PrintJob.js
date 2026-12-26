@@ -46,6 +46,10 @@ const printJobSchema = new mongoose.Schema(
     totalAmount: { type: Number, required: true },
     paymentMethod: { type: String, enum: ['cash', 'online'], default: 'cash' },
     paymentStatus: { type: String, enum: ['pending', 'paid'], default: 'pending' },
+    paymentRef: { type: String, default: '' },
+    matchedTransactionId: { type: String, default: '' },
+    matchedUtr: { type: String, default: '' },
+    paidAt: { type: Date },
     status: {
       type: String,
       enum: ['pending', 'approved', 'printing', 'completed', 'rejected'],

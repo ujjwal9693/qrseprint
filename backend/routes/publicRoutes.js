@@ -9,6 +9,7 @@ const { upload } = require('../middleware/upload');
 const { uploadToStorage, getSignedFileUrl } = require('../utils/cloudinaryStorage');
 const { uploadDir } = require('../middleware/upload');
 const { sendNewOrderTelegram } = require('../utils/telegramNotifier');
+const { fetchRecentFamPayPayments } = require('../utils/fampayVerifier');
 
 const router = express.Router();
 
@@ -40,7 +41,8 @@ function sanitizePublicSettings(doc, pendingCount = 0) {
     paymentGateway: {
       cashEnabled: doc.paymentGateway?.cashEnabled ?? true,
       onlineEnabled: doc.paymentGateway?.onlineEnabled ?? false,
-      provider: doc.paymentGateway?.provider || 'razorpay',
+      provider: doc.paymentGateway?.provider || 'fampay',
+      upiId: doc.paymentGateway?.upiId || '',
       merchantName: doc.paymentGateway?.merchantName || doc.shopName,
       onlineComingSoonMessage: doc.paymentGateway?.onlineComingSoonMessage,
     },
@@ -285,6 +287,10 @@ router.post(
       // Temporary Cash only if onlineEnabled is false
       const requestedPay = req.body.paymentMethod === 'online' ? 'online' : 'cash';
       const paymentMethod = settings.paymentGateway?.onlineEnabled ? requestedPay : 'cash';
+      const paymentRef =
+        paymentMethod === 'online'
+          ? `${tokenNumber}-${Math.floor(1000 + Math.random() * 9000)}`
+          : '';
 
       const job = await PrintJob.create({
         tokenNumber,
@@ -306,6 +312,7 @@ router.post(
         totalAmount,
         paymentMethod,
         paymentStatus: 'pending',
+        paymentRef,
         status: 'pending',
         files: uploadedFiles,
         composedA4Url,
@@ -492,6 +499,115 @@ router.get('/jobs/:jobId/file/:fileIdx', async (req, res) => {
     return res.status(404).json({ error: 'File expired or removed' });
   } catch (err) {
     res.status(500).json({ error: 'Failed to stream file' });
+  }
+});
+
+// Verify FamPay / FamX Payment by checking linked Gmail IMAP for no-reply@famapp.in
+router.post('/jobs/:tokenNumber/verify-fampay', async (req, res) => {
+  try {
+    const job = await PrintJob.findOne({
+      tokenNumber: req.params.tokenNumber.toUpperCase().trim(),
+    });
+    if (!job) return res.status(404).json({ error: 'Order token not found' });
+    if (job.paymentStatus === 'paid') {
+      return res.json({ ok: true, paid: true, job });
+    }
+
+    const settings = await ShopSettings.findOne({ shopCode: job.shopCode });
+    const email = (settings?.paymentGateway?.fampayEmail || '').trim();
+    const appPassword = (settings?.paymentGateway?.fampayAppPassword || '').trim();
+    if (!email || !appPassword) {
+      return res.status(400).json({
+        ok: false,
+        paid: false,
+        message: 'FamPay Gmail auto-verification is not configured in Admin Panel yet.',
+      });
+    }
+
+    const sinceDate = new Date(new Date(job.createdAt).getTime() - 10 * 60 * 1000);
+    const recentPayments = await fetchRecentFamPayPayments({ email, appPassword, sinceDate });
+
+    // Exclude any Transaction ID / UTR already claimed by another paid order
+    const usedJobs = await PrintJob.find(
+      {
+        paymentStatus: 'paid',
+        $or: [{ matchedTransactionId: { $ne: '' } }, { matchedUtr: { $ne: '' } }],
+      },
+      'matchedTransactionId matchedUtr'
+    ).lean();
+
+    const usedTxSet = new Set();
+    const usedUtrSet = new Set();
+    for (const uj of usedJobs) {
+      if (uj.matchedTransactionId) usedTxSet.add(uj.matchedTransactionId.toUpperCase());
+      if (uj.matchedUtr) usedUtrSet.add(uj.matchedUtr.toUpperCase());
+    }
+
+    const unusedAmountMatches = recentPayments.filter((p) => {
+      if (p.transactionId && usedTxSet.has(p.transactionId)) return false;
+      if (p.utr && usedUtrSet.has(p.utr)) return false;
+      if (p.date && p.date < sinceDate) return false;
+      return Math.abs(p.amount - job.totalAmount) <= 0.5;
+    });
+
+    const refInput = String(req.body.transactionRef || '').toUpperCase().trim();
+    let matched = null;
+
+    if (refInput) {
+      matched = unusedAmountMatches.find(
+        (p) =>
+          p.utr === refInput ||
+          p.transactionId === refInput ||
+          (refInput.length >= 4 && (p.utr.endsWith(refInput) || p.transactionId.endsWith(refInput)))
+      );
+      if (!matched) {
+        return res.json({
+          ok: false,
+          paid: false,
+          requiresTransactionId: unusedAmountMatches.length > 1,
+          message:
+            'No matching unused FamPay receipt found for that Transaction ID / UTR yet. Please wait 5-10 seconds and retry.',
+        });
+      }
+    } else {
+      if (unusedAmountMatches.length === 0) {
+        return res.json({
+          ok: false,
+          paid: false,
+          message: 'Payment email not received yet. Please wait 5-10 seconds after paying and click Verify again.',
+        });
+      }
+      if (unusedAmountMatches.length > 1) {
+        return res.json({
+          ok: false,
+          paid: false,
+          requiresTransactionId: true,
+          message: `Multiple ₹${job.totalAmount} payments received! Please enter your FamPay Transaction ID (FMPIB...) or UTR to confirm your payment.`,
+        });
+      }
+      matched = unusedAmountMatches[0];
+    }
+
+    job.paymentStatus = 'paid';
+    job.matchedTransactionId = matched.transactionId || '';
+    job.matchedUtr = matched.utr || '';
+    job.paidAt = new Date();
+    await job.save();
+
+    const io = req.app.get('io');
+    if (io) {
+      io.emit(`job_update_${job.tokenNumber}`, job);
+      io.to('admin_room').emit('payment_verified', job);
+    }
+
+    return res.json({ ok: true, paid: true, job });
+  } catch (err) {
+    console.error('FamPay verify error:', err.message);
+    return res.status(500).json({
+      ok: false,
+      paid: false,
+      message: 'Gmail verification failed. Please check FamPay IMAP settings or pay at counter.',
+    });
   }
 });
 

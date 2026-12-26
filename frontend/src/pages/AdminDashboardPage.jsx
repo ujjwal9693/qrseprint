@@ -133,6 +133,11 @@ export default function AdminDashboardPage() {
       setJobs((prev) => [job, ...prev]);
       api.get('/admin/analytics').then((r) => setAnalytics(r.data)).catch(() => {});
     });
+    socket.on('payment_verified', (job) => {
+      playNotificationBeep();
+      showToast(`FamPay Verified: ${job.tokenNumber} (₹${job.totalAmount})`);
+      setJobs((prev) => prev.map((j) => (j._id === job._id ? job : j)));
+    });
     return () => socket.disconnect();
   }, [token]);
 
@@ -1560,7 +1565,7 @@ export default function AdminDashboardPage() {
                 <div>
                   <label className="block text-xs font-semibold text-slate-500 mb-1">Provider</label>
                   <select
-                    value={settings.paymentGateway?.provider || 'razorpay'}
+                    value={settings.paymentGateway?.provider || 'fampay'}
                     onChange={(e) =>
                       setSettings({
                         ...settings,
@@ -1569,17 +1574,18 @@ export default function AdminDashboardPage() {
                     }
                     className="w-full px-3 py-2 rounded-xl border border-slate-300"
                   >
+                    <option value="fampay">FamPay (Gmail Auto-Verify)</option>
+                    <option value="upi">Direct UPI</option>
                     <option value="razorpay">Razorpay</option>
                     <option value="phonepe">PhonePe PG</option>
-                    <option value="upi">Direct UPI</option>
                     <option value="stripe">Stripe</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-500 mb-1">UPI ID</label>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">FamPay / Shop UPI ID</label>
                   <input
                     type="text"
-                    placeholder="shop@upi"
+                    placeholder="yourname@fam"
                     value={settings.paymentGateway?.upiId || ''}
                     onChange={(e) =>
                       setSettings({
@@ -1591,28 +1597,32 @@ export default function AdminDashboardPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-500 mb-1">API Key / Merchant ID</label>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">FamPay Linked Gmail</label>
                   <input
-                    type="text"
-                    value={settings.paymentGateway?.apiKey || ''}
+                    type="email"
+                    placeholder="yourname@gmail.com"
+                    value={settings.paymentGateway?.fampayEmail || ''}
                     onChange={(e) =>
                       setSettings({
                         ...settings,
-                        paymentGateway: { ...settings.paymentGateway, apiKey: e.target.value },
+                        paymentGateway: { ...settings.paymentGateway, fampayEmail: e.target.value },
                       })
                     }
                     className="w-full px-3 py-2 rounded-xl border border-slate-300"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-500 mb-1">API Secret</label>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Gmail App Password (16-char)
+                  </label>
                   <input
                     type="password"
-                    value={settings.paymentGateway?.apiSecret || ''}
+                    placeholder="xxxx xxxx xxxx xxxx"
+                    value={settings.paymentGateway?.fampayAppPassword || ''}
                     onChange={(e) =>
                       setSettings({
                         ...settings,
-                        paymentGateway: { ...settings.paymentGateway, apiSecret: e.target.value },
+                        paymentGateway: { ...settings.paymentGateway, fampayAppPassword: e.target.value },
                       })
                     }
                     className="w-full px-3 py-2 rounded-xl border border-slate-300"
@@ -1620,12 +1630,31 @@ export default function AdminDashboardPage() {
                 </div>
               </div>
 
-              <button
-                onClick={() => saveSettings()}
-                className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white font-bold text-sm"
-              >
-                Save Payment Settings
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => saveSettings()}
+                  className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white font-bold text-sm"
+                >
+                  Save Payment Settings
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const { data } = await api.post('/admin/fampay/test', {
+                        fampayEmail: settings.paymentGateway?.fampayEmail,
+                        fampayAppPassword: settings.paymentGateway?.fampayAppPassword,
+                      });
+                      showToast(`Gmail IMAP Connected! (${data.totalMessages} inbox mails)`);
+                    } catch (err) {
+                      showToast(err.response?.data?.error || 'Gmail IMAP test failed');
+                    }
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm"
+                >
+                  Test Gmail IMAP
+                </button>
+              </div>
 
               <div className="pt-4 border-t border-slate-100 space-y-3">
                 <h3 className="font-bold text-sm text-slate-800">Google AdSense Integration</h3>
