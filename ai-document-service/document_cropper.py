@@ -82,9 +82,9 @@ def extract_polygon_from_mask(mask: np.ndarray, orig_w: int, orig_h: int) -> Opt
 def extract_polygon_opencv_fallback(image: np.ndarray) -> Optional[np.ndarray]:
     """
     Multi-strategy OpenCV document boundary detector:
-    Combines Canny + Adaptive Thresholding and scores candidate contours by
-    rectangularity, ID-card/document aspect ratio, and centrality so it ignores
-    outer tables, white sheets, and corner watermarks.
+    Merges card edges & internal features (text, photo, QR, border) into a solid
+    blob using morphological dilation/closing so white-on-white and laminated cards
+    are reliably isolated, while rejecting outer tables, full sheets, and watermarks.
     """
     h, w = image.shape[:2]
     target_w = 640.0
@@ -94,55 +94,62 @@ def extract_polygon_opencv_fallback(image: np.ndarray) -> Optional[np.ndarray]:
     total_area = float(sw * sh)
 
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    # Use CLAHE before edge detection so faint laminated edges on white walls stand out
+    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+    enhanced_gray = clahe.apply(gray)
+    blurred = cv2.GaussianBlur(enhanced_gray, (5, 5), 0)
 
-    # Strategy A: Canny edges
-    edged = cv2.Canny(blurred, 35, 120)
-    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
-    closed_canny = cv2.morphologyEx(edged, cv2.MORPH_CLOSE, k_close, iterations=2)
+    # Strategy A: Sensitive Canny + large closing/dilation to form solid card blob
+    edged_sensitive = cv2.Canny(blurred, 25, 90)
+    k_merge = cv2.getStructuringElement(cv2.MORPH_RECT, (17, 17))
+    blob_canny = cv2.morphologyEx(edged_sensitive, cv2.MORPH_CLOSE, k_merge, iterations=2)
 
-    # Strategy B: Adaptive threshold (great for laminated/shadowed cards on white paper)
-    adap = cv2.adaptiveThreshold(
-        blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 6
-    )
-    closed_adap = cv2.morphologyEx(adap, cv2.MORPH_CLOSE, k_close, iterations=2)
+    # Strategy B: Sobel gradient magnitude + Otsu threshold + closing
+    gx = cv2.Sobel(blurred, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(blurred, cv2.CV_32F, 0, 1, ksize=3)
+    mag = cv2.magnitude(gx, gy)
+    mag_u8 = np.clip((mag / (mag.max() + 1e-5)) * 255.0, 0, 255).astype(np.uint8)
+    _, grad_bin = cv2.threshold(mag_u8, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    k_small = cv2.getStructuringElement(cv2.MORPH_RECT, (13, 13))
+    blob_grad = cv2.morphologyEx(grad_bin, cv2.MORPH_CLOSE, k_small, iterations=2)
 
     candidates = []
-    for binary in (closed_canny, closed_adap):
+    for binary in (blob_canny, blob_grad):
         cnts, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         for cnt in cnts:
-            area = cv2.contourArea(cnt)
+            hull = cv2.convexHull(cnt)
+            area = cv2.contourArea(hull)
             area_ratio = area / total_area
-            if area_ratio < 0.06 or area_ratio > 0.85:
+            if area_ratio < 0.05 or area_ratio > 0.85:
                 continue
 
-            rect = cv2.minAreaRect(cnt)
+            rect = cv2.minAreaRect(hull)
             (cx, cy), (rw, rh), _ = rect
-            if rw < 20 or rh < 20:
+            if rw < 25 or rh < 25:
                 continue
 
             box_area = rw * rh
             rectangularity = area / max(1.0, box_area)
-            if rectangularity < 0.55:
+            if rectangularity < 0.60:
                 continue
 
             ar = max(rw, rh) / max(1.0, min(rw, rh))
-            # Prefer CR80 ID card aspect ratio (~1.586) or A4 portrait (~1.414)
-            ar_score = 2.0 if (1.25 <= ar <= 1.95) else (1.2 if ar <= 2.4 else 0.5)
+            # Prefer CR80 ID card aspect ratio (~1.586) or A4 (~1.414)
+            ar_score = 2.5 if (1.20 <= ar <= 2.05) else (1.0 if ar <= 2.6 else 0.3)
             dist_center = np.hypot((cx / sw) - 0.5, (cy / sh) - 0.5)
-            center_score = max(0.2, 1.5 - dist_center * 2.0)
+            center_score = max(0.2, 1.6 - dist_center * 2.0)
 
             score = area_ratio * rectangularity * ar_score * center_score
-            candidates.append((score, cnt, rect))
+            candidates.append((score, hull, rect))
 
     if not candidates:
         return None
 
     candidates.sort(key=lambda item: item[0], reverse=True)
-    _, best_cnt, best_rect = candidates[0]
+    _, best_hull, best_rect = candidates[0]
 
-    peri = cv2.arcLength(best_cnt, True)
-    approx = cv2.approxPolyDP(best_cnt, 0.02 * peri, True)
+    peri = cv2.arcLength(best_hull, True)
+    approx = cv2.approxPolyDP(best_hull, 0.025 * peri, True)
     if len(approx) == 4:
         pts = approx.reshape(4, 2).astype("float32") / scale
         return order_points(pts)
