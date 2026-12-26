@@ -146,16 +146,8 @@ def extract_polygon_opencv_fallback(image: np.ndarray) -> Optional[np.ndarray]:
         return None
 
     candidates.sort(key=lambda item: item[0], reverse=True)
-    _, best_hull, best_rect = candidates[0]
-
-    peri = cv2.arcLength(best_hull, True)
-    approx = cv2.approxPolyDP(best_hull, 0.025 * peri, True)
-    if len(approx) == 4:
-        pts = approx.reshape(4, 2).astype("float32") / scale
-        return order_points(pts)
-
-    box = cv2.boxPoints(best_rect).astype("float32") / scale
-    return order_points(box)
+    _, best_hull, _ = candidates[0]
+    return hull_to_four_corners(best_hull, scale)
 
 
 def four_point_transform(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
@@ -394,6 +386,40 @@ def split_card_by_vertical_borders(image: np.ndarray, side: str = "front") -> Op
     return image[ry1:ry2, rx1:rx2]
 
 
+def hull_to_four_corners(hull: np.ndarray, scale: float) -> np.ndarray:
+    """
+    Extracts the 4 true perspective corners [TL, TR, BR, BL] of a tilted/trapezoid
+    card from its convex hull by sweeping approxPolyDP epsilon, falling back to
+    extreme corner projection or minAreaRect.
+    """
+    peri = cv2.arcLength(hull, True)
+    for factor in (0.015, 0.02, 0.025, 0.03, 0.035, 0.04, 0.05, 0.06):
+        approx = cv2.approxPolyDP(hull, factor * peri, True)
+        if len(approx) == 4:
+            pts = approx.reshape(4, 2).astype("float32") / scale
+            return order_points(pts)
+
+    # Fallback: pick the 4 extreme corners of the convex hull
+    pts_all = hull.reshape(-1, 2).astype("float32")
+    if len(pts_all) >= 4:
+        s = pts_all.sum(axis=1)
+        d = np.diff(pts_all, axis=1).reshape(-1)
+        corners = np.array(
+            [
+                pts_all[np.argmin(s)],
+                pts_all[np.argmin(d)],
+                pts_all[np.argmax(s)],
+                pts_all[np.argmax(d)],
+            ],
+            dtype="float32",
+        ) / scale
+        return order_points(corners)
+
+    rect = cv2.minAreaRect(hull)
+    box = cv2.boxPoints(rect).astype("float32") / scale
+    return order_points(box)
+
+
 def detect_pan_card_quad(image: np.ndarray) -> Optional[np.ndarray]:
     """
     PAN Card specific detector: isolates the sky-blue/cyan PAN card + white QR
@@ -428,9 +454,7 @@ def detect_pan_card_quad(image: np.ndarray) -> Optional[np.ndarray]:
         return None
 
     hull = cv2.convexHull(largest)
-    rect = cv2.minAreaRect(hull)
-    box = cv2.boxPoints(rect).astype("float32") / scale
-    return order_points(box)
+    return hull_to_four_corners(hull, scale)
 
 
 def process_document_bytes(
