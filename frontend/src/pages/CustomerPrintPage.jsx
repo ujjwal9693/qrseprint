@@ -313,14 +313,14 @@ export default function CustomerPrintPage() {
         aiForm.append('cardPreset', cardPreset);
         const { data: pyRes } = await api.post('/documents/crop', aiForm, {
           headers: { 'Content-Type': 'multipart/form-data' },
-          timeout: 18000,
+          timeout: 25000,
         });
         if (pyRes?.ok && pyRes.imageBase64) {
           const croppedImg = await new Promise((resolve, reject) => {
             const im = new Image();
             im.onload = () => resolve(im);
             im.onerror = reject;
-            im.src = `data:image/jpeg;base64,${pyRes.imageBase64}`;
+            im.src = `data:image/png;base64,${pyRes.imageBase64}`;
           });
           targetImg = croppedImg;
           bounds = {

@@ -11,7 +11,7 @@ if (!fs.existsSync(croppedDir)) {
   fs.mkdirSync(croppedDir, { recursive: true });
 }
 
-const AI_SERVICE_URL = (process.env.AI_SERVICE_URL || 'http://localhost:8000').replace(/\/$/, '');
+const AI_SERVICE_URL = (process.env.AI_SERVICE_URL || 'http://localhost:8010').replace(/\/$/, '');
 
 async function cropDocumentWithAI(req, res) {
   try {
@@ -26,16 +26,20 @@ async function cropDocumentWithAI(req, res) {
       contentType: req.file.mimetype || 'image/jpeg',
     });
     form.append('clean', String(enhance));
+    if (req.body.corners) {
+      form.append('corners', typeof req.body.corners === 'string' ? req.body.corners : JSON.stringify(req.body.corners));
+    }
 
     let aiResp;
     try {
       aiResp = await axios.post(`${AI_SERVICE_URL}/vision/card-crop`, form, {
         headers: form.getHeaders(),
-        timeout: 20000,
+        timeout: 25000,
         maxContentLength: Infinity,
         maxBodyLength: Infinity,
       });
     } catch (aiErr) {
+      console.warn('Python vision service unreachable:', aiErr.message);
       // Graceful fallback signal when Python AI microservice is not running
       return res.json({
         ok: false,

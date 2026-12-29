@@ -35,7 +35,7 @@ export default function DocumentUploader({ onConfirm }) {
 
       if (data?.ok && (data.imageBase64 || data.croppedUrl)) {
         const finalUrl = data.imageBase64
-          ? `data:image/jpeg;base64,${data.imageBase64}`
+          ? `data:image/png;base64,${data.imageBase64}`
           : resolveFileUrl(data.croppedUrl);
         setCroppedUrl(finalUrl);
         setMeta({
@@ -46,7 +46,7 @@ export default function DocumentUploader({ onConfirm }) {
           croppedUrl: data.croppedUrl,
         });
       } else {
-        setError(data?.message || 'AI microservice is offline. Start FastAPI on port 8000.');
+        setError(data?.message || 'AI microservice is offline. Start FastAPI on port 8010.');
       }
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to process document.');
