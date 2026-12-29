@@ -313,7 +313,7 @@ export default function CustomerPrintPage() {
         aiForm.append('cardPreset', cardPreset);
         const { data: pyRes } = await api.post('/documents/crop', aiForm, {
           headers: { 'Content-Type': 'multipart/form-data' },
-          timeout: 25000,
+          timeout: 7000,
         });
         if (pyRes?.ok && pyRes.imageBase64) {
           const croppedImg = await new Promise((resolve, reject) => {
@@ -334,40 +334,82 @@ export default function CustomerPrintPage() {
         }
       } catch (_) {}
 
-      // 2. Fallback to local browser CV + optional Gemini Vision if Python service is offline
+      // 2. Fast fallback to local browser CV (+ optional Gemini Vision) if Python service is offline/slow
       if (!bounds) {
         bounds = autoDetectCardBounds(rawImg, { side, cardPreset });
         aiRotate = bounds.autoRotate || 0;
 
-        try {
-          const tmp = document.createElement('canvas');
-          const tw = Math.min(640, rawImg.width);
-          const th = Math.round((rawImg.height / rawImg.width) * tw);
-          tmp.width = tw;
-          tmp.height = th;
-          tmp.getContext('2d').drawImage(rawImg, 0, 0, tw, th);
-          const b64 = tmp.toDataURL('image/jpeg', 0.8).split(',')[1];
-          const { data: aiRes } = await api.post('/public/ai-analyze-card', {
-            imageBase64: b64,
-            mimeType: 'image/jpeg',
-            cardType: printType,
-            side,
-            cardPreset,
-          });
-          if (aiRes?.aiAvailable && Array.isArray(aiRes.box) && aiRes.box.length === 4) {
-            const [ymin, xmin, ymax, xmax] = aiRes.box;
-            const ax = Math.max(0, Math.round((xmin / 1000) * rawImg.width));
-            const ay = Math.max(0, Math.round((ymin / 1000) * rawImg.height));
-            const aw = Math.min(rawImg.width - ax, Math.round(((xmax - xmin) / 1000) * rawImg.width));
-            const ah = Math.min(rawImg.height - ay, Math.round(((ymax - ymin) / 1000) * rawImg.height));
-            if (aw > 30 && ah > 30) {
-              bounds = { x: ax, y: ay, w: aw, h: ah, detected: true };
+        if (!bounds.detected || cardPreset === 'custom') {
+          try {
+            const tmp = document.createElement('canvas');
+            const tw = Math.min(640, rawImg.width);
+            const th = Math.round((rawImg.height / rawImg.width) * tw);
+            tmp.width = tw;
+            tmp.height = th;
+            tmp.getContext('2d').drawImage(rawImg, 0, 0, tw, th);
+            const b64 = tmp.toDataURL('image/jpeg', 0.8).split(',')[1];
+            const { data: aiRes } = await api.post(
+              '/public/ai-analyze-card',
+              {
+                imageBase64: b64,
+                mimeType: 'image/jpeg',
+                cardType: printType,
+                side,
+                cardPreset,
+              },
+              { timeout: 3500 }
+            );
+            if (aiRes?.aiAvailable && Array.isArray(aiRes.box) && aiRes.box.length === 4) {
+              const [ymin, xmin, ymax, xmax] = aiRes.box;
+              const ax = Math.max(0, Math.round((xmin / 1000) * rawImg.width));
+              const ay = Math.max(0, Math.round((ymin / 1000) * rawImg.height));
+              const aw = Math.min(rawImg.width - ax, Math.round(((xmax - xmin) / 1000) * rawImg.width));
+              const ah = Math.min(rawImg.height - ay, Math.round(((ymax - ymin) / 1000) * rawImg.height));
+              if (aw > 30 && ah > 30) {
+                bounds = { x: ax, y: ay, w: aw, h: ah, detected: true };
+              }
+              if ([0, 90, 180, 270].includes(aiRes.rotate)) aiRotate = aiRes.rotate;
+              if (aiRes.brightness) setBrightness(aiRes.brightness);
+              if (aiRes.contrast) setContrast(aiRes.contrast);
             }
-            if ([0, 90, 180, 270].includes(aiRes.rotate)) aiRotate = aiRes.rotate;
-            if (aiRes.brightness) setBrightness(aiRes.brightness);
-            if (aiRes.contrast) setContrast(aiRes.contrast);
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
+
+        // Materialize the cropped region so the popup shows ONLY the cropped card (not the full background!)
+        if (bounds && bounds.w > 20 && bounds.h > 20) {
+          try {
+            const c = document.createElement('canvas');
+            const swap = aiRotate === 90 || aiRotate === 270;
+            c.width = swap ? bounds.h : bounds.w;
+            c.height = swap ? bounds.w : bounds.h;
+            const cctx = c.getContext('2d');
+            cctx.save();
+            cctx.translate(c.width / 2, c.height / 2);
+            if (aiRotate) cctx.rotate((aiRotate * Math.PI) / 180);
+            cctx.drawImage(
+              rawImg,
+              bounds.x,
+              bounds.y,
+              bounds.w,
+              bounds.h,
+              -bounds.w / 2,
+              -bounds.h / 2,
+              bounds.w,
+              bounds.h
+            );
+            cctx.restore();
+            const croppedDataUrl = c.toDataURL('image/jpeg', 0.92);
+            const croppedImg = await new Promise((resolve, reject) => {
+              const im = new Image();
+              im.onload = () => resolve(im);
+              im.onerror = reject;
+              im.src = croppedDataUrl;
+            });
+            targetImg = croppedImg;
+            bounds = { x: 0, y: 0, w: croppedImg.width, h: croppedImg.height, quad: null, detected: true };
+            aiRotate = 0;
+          } catch (_) {}
+        }
       }
 
       const optsObj = {
