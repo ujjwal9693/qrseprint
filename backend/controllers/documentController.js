@@ -20,22 +20,18 @@ async function cropDocumentWithAI(req, res) {
     }
 
     const enhance = req.body.enhance !== 'false';
-    const side = req.body.side === 'back' ? 'back' : 'front';
-    const cardPreset = req.body.cardPreset || 'aadhaar';
     const form = new FormData();
     form.append('file', req.file.buffer, {
       filename: req.file.originalname || 'document.jpg',
       contentType: req.file.mimetype || 'image/jpeg',
     });
-    form.append('enhance', String(enhance));
-    form.append('side', side);
-    form.append('card_preset', cardPreset);
+    form.append('clean', String(enhance));
 
     let aiResp;
     try {
-      aiResp = await axios.post(`${AI_SERVICE_URL}/api/crop-document`, form, {
+      aiResp = await axios.post(`${AI_SERVICE_URL}/vision/card-crop`, form, {
         headers: form.getHeaders(),
-        timeout: 15000,
+        timeout: 20000,
         maxContentLength: Infinity,
         maxBodyLength: Infinity,
       });
@@ -49,14 +45,14 @@ async function cropDocumentWithAI(req, res) {
       });
     }
 
-    const { image_base64, width, height, rotation_applied, method } = aiResp.data;
-    if (!image_base64) {
+    const { imageBase64, width, height, method, corners, confidence } = aiResp.data;
+    if (!imageBase64) {
       return res.status(502).json({ error: 'AI microservice returned empty image' });
     }
 
-    const outFilename = `cropped-${Date.now()}-${uuidv4().slice(0, 8)}.jpg`;
+    const outFilename = `cropped-${Date.now()}-${uuidv4().slice(0, 8)}.png`;
     const outPath = path.join(croppedDir, outFilename);
-    fs.writeFileSync(outPath, Buffer.from(image_base64, 'base64'));
+    fs.writeFileSync(outPath, Buffer.from(imageBase64, 'base64'));
 
     const croppedUrl = `/uploads/cropped/${outFilename}`;
     const doc = await Document.create({
@@ -66,8 +62,8 @@ async function cropDocumentWithAI(req, res) {
       status: 'processed',
       width: width || 0,
       height: height || 0,
-      rotationApplied: rotation_applied || 0,
-      method: method || 'yolov8-seg',
+      rotationApplied: 0,
+      method: method || 'vision-card-crop',
     });
 
     return res.json({
@@ -75,10 +71,11 @@ async function cropDocumentWithAI(req, res) {
       aiServiceAvailable: true,
       documentId: doc._id,
       croppedUrl,
-      imageBase64: image_base64,
+      imageBase64,
       width,
       height,
-      rotationApplied: rotation_applied,
+      corners,
+      confidence,
       method,
     });
   } catch (err) {
